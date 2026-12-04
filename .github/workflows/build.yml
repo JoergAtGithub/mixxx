@@ -117,7 +117,7 @@ jobs:
             compiler_cache_path: /Users/runner/Library/Caches/ccache
             compiler_cache_id: arm64
             buildenv_basepath: /Users/runner/buildenv
-            buildenv_script: tools/macos_arm64-release_buildenv.sh
+            buildenv_script: tools/macos_release_buildenv.sh
             artifacts_name: macOS ARM DMG
             artifacts_path: build/*.dmg
             artifacts_slug: macos-macosarm
