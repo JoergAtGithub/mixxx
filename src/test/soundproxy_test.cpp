@@ -116,6 +116,7 @@ class FirstSoundFilterComparison {
 struct FirstSoundFilterCandidate {
     const char* name;
     std::vector<CSAMPLE> weights;
+    bool decibels = false;
 };
 
 const std::vector<FirstSoundFilterCandidate> kFirstSoundFilterCandidates{
@@ -133,6 +134,100 @@ const std::vector<FirstSoundFilterCandidate> kFirstSoundFilterCandidates{
         {"0.7,0.2,0.1", {0.7f, 0.2f, 0.1f}},
         {"0.1,0.2,0.7", {0.1f, 0.2f, 0.7f}},
         {"0.25,0.5,0.25", {0.25f, 0.5f, 0.25f}},
+};
+
+const std::vector<FirstSoundFilterCandidate> kMagnitudeFilterCandidates{
+        {"raw", {1.0f}},
+        {"2:25/75", {0.25f, 0.75f}},
+        {"2:50/50", {0.5f, 0.5f}},
+        {"2:75/25", {0.75f, 0.25f}},
+        {"2:90/10", {0.9f, 0.1f}},
+        {"3:equal", {1.f / 3, 1.f / 3, 1.f / 3}},
+        {"3:25/50/25", {0.25f, 0.5f, 0.25f}},
+        {"3:50/30/20", {0.5f, 0.3f, 0.2f}},
+        {"3:60/30/10", {0.6f, 0.3f, 0.1f}},
+        {"3:70/20/10", {0.7f, 0.2f, 0.1f}},
+        {"4:equal", {0.25f, 0.25f, 0.25f, 0.25f}},
+        {"4:40/30/20/10", {0.4f, 0.3f, 0.2f, 0.1f}},
+        {"4:10/20/30/40", {0.1f, 0.2f, 0.3f, 0.4f}},
+        {"dB:raw floor -120", {1.0f}, true},
+        {"dB:25/75 floor -120", {0.25f, 0.75f}, true},
+        {"dB:50/50 floor -120", {0.5f, 0.5f}, true},
+        {"dB:75/25 floor -120", {0.75f, 0.25f}, true},
+        {"dB:90/10 floor -120", {0.9f, 0.1f}, true},
+        {"dB:3 equal floor -120", {1.f / 3, 1.f / 3, 1.f / 3}, true},
+        {"dB:25/50/25 floor -120", {0.25f, 0.5f, 0.25f}, true},
+        {"dB:50/30/20 floor -120", {0.5f, 0.3f, 0.2f}, true},
+        {"dB:60/30/10 floor -120", {0.6f, 0.3f, 0.1f}, true},
+        {"dB:70/20/10 floor -120", {0.7f, 0.2f, 0.1f}, true},
+        {"dB:4 equal floor -120", {0.25f, 0.25f, 0.25f, 0.25f}, true},
+        {"dB:40/30/20/10 floor -120", {0.4f, 0.3f, 0.2f, 0.1f}, true},
+        {"dB:10/20/30/40 floor -120", {0.1f, 0.2f, 0.3f, 0.4f}, true},
+};
+
+class MagnitudeFilterComparison {
+  public:
+    MagnitudeFilterComparison(SINT channelCount, const std::vector<CSAMPLE>& weights,
+            bool decibels = false)
+            : m_channelCount(channelCount),
+              m_weights(weights),
+              m_decibels(decibels),
+              m_history(channelCount * (weights.size() - 1), decibels ? -120.0f : 0.0f),
+              m_previousFiltered(channelCount, decibels ? -120.0f : 0.0f) {
+    }
+
+    void process(std::span<const CSAMPLE> samples) {
+        if (m_crossing >= 0.0) {
+            return;
+        }
+        const CSAMPLE threshold = m_decibels ? -60.0f : 0.001f;
+        for (size_t sampleIdx = 0; sampleIdx < samples.size(); sampleIdx += m_channelCount) {
+            const SINT frame = m_framesProcessed + static_cast<SINT>(sampleIdx / m_channelCount);
+            double earliest = -1.0;
+            for (SINT channel = 0; channel < m_channelCount; ++channel) {
+                const CSAMPLE magnitude = std::abs(samples[sampleIdx + channel]);
+                const CSAMPLE filterInput = m_decibels
+                        ? 20.0f * std::log10(std::max(0.000001f, magnitude))
+                        : magnitude;
+                CSAMPLE filtered = m_weights[0] * filterInput;
+                for (size_t tap = 1; tap < m_weights.size(); ++tap) {
+                    filtered += m_weights[tap] * m_history[(tap - 1) * m_channelCount + channel];
+                }
+                if (filtered >= threshold) {
+                    const double fraction = (static_cast<double>(threshold) - m_previousFiltered[channel]) /
+                            (static_cast<double>(filtered) - m_previousFiltered[channel]);
+                    const double crossing = frame == 0 ? 0.0 : frame - 1.0 + fraction;
+                    earliest = earliest < 0.0 ? crossing : std::min(earliest, crossing);
+                }
+                for (size_t tap = m_weights.size() - 1; tap > 1; --tap) {
+                    m_history[(tap - 1) * m_channelCount + channel] =
+                            m_history[(tap - 2) * m_channelCount + channel];
+                }
+                if (m_weights.size() > 1) {
+                    m_history[channel] = filterInput;
+                }
+                m_previousFiltered[channel] = filtered;
+            }
+            if (earliest >= 0.0) {
+                m_crossing = earliest;
+                return;
+            }
+        }
+        m_framesProcessed += static_cast<SINT>(samples.size() / m_channelCount);
+    }
+
+    double crossing() const {
+        return m_crossing;
+    }
+
+  private:
+    SINT m_channelCount;
+    std::vector<CSAMPLE> m_weights;
+    bool m_decibels;
+    std::vector<CSAMPLE> m_history;
+    std::vector<CSAMPLE> m_previousFiltered;
+    SINT m_framesProcessed = 0;
+    double m_crossing = -1.0;
 };
 
 std::vector<std::string> supportedFileNameSuffixes() {
@@ -186,6 +281,31 @@ std::vector<std::string> supportedFileNameSuffixes() {
 }
 
 } // anonymous namespace
+
+TEST(DbFilterComparisonTest, SilenceAndFlooredSamplesDoNotCross) {
+    MagnitudeFilterComparison comparison(1, {0.5f, 0.5f}, true);
+    const std::vector<CSAMPLE> samples{0.0f, 0.0000001f, -0.000001f, 0.0f};
+    comparison.process(samples);
+    EXPECT_EQ(-1.0, comparison.crossing());
+}
+
+TEST(DbFilterComparisonTest, InterpolatesAcrossChunksAndChannels) {
+    MagnitudeFilterComparison whole(2, {0.5f, 0.5f}, true);
+    MagnitudeFilterComparison split(2, {0.5f, 0.5f}, true);
+    const std::vector<CSAMPLE> samples{0.0f, 0.0f, 0.01f, -0.1f, 0.01f, 0.01f};
+    whole.process(samples);
+    split.process(std::span<const CSAMPLE>(samples).first(2));
+    split.process(std::span<const CSAMPLE>(samples).subspan(2));
+    EXPECT_DOUBLE_EQ(whole.crossing(), split.crossing());
+    EXPECT_NEAR(1.25, whole.crossing(), 1e-6);
+}
+
+TEST(DbFilterComparisonTest, InterpolatesFractionalDbCrossing) {
+    MagnitudeFilterComparison comparison(1, {0.5f, 0.5f}, true);
+    const std::vector<CSAMPLE> samples{0.00001f, 0.01f, 0.01f};
+    comparison.process(samples);
+    EXPECT_NEAR(4.0 / 3.0, comparison.crossing(), 1e-6);
+}
 
 TEST(FirstSoundFilterComparisonTest, Silence) {
     const std::vector<CSAMPLE> samples(8, 0);
@@ -1140,7 +1260,6 @@ TEST_F(SoundSourceProxyTest, compareFirstSoundFilterAcrossProviders) {
 
 TEST_F(SoundSourceProxyTest, firstSoundTest) {
     constexpr SINT kReadFrameCount = 2000;
-    constexpr double kMaxFirstSoundOffsetFrames = 1.0;
 
     struct RefFirstSound {
         QString path;
@@ -1209,9 +1328,19 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
             {QStringLiteral("cover-test-øé~ł€˚.wv"), 1166}};
 
     int exactMatches = 0;
-    int withinTolerance = 0;
-    int outsideTolerance = 0;
+    int tooLow = 0;
+    int tooHigh = 0;
     int skipped = 0;
+    const bool compareMagnitudeFilters = qEnvironmentVariableIsSet("MIXXX_COMPARE_MAGNITUDE_FILTERS");
+    constexpr double compensations[] = {-0.5, 0.0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5};
+    struct ComparisonTotals {
+        int exact = 0;
+        int low = 0;
+        int high = 0;
+        int missing = 0;
+        double maxAbsDelta = 0.0;
+    };
+    std::vector<ComparisonTotals> totals(kMagnitudeFilterCandidates.size() * std::size(compensations));
     QStringList values;
     for (const auto& ref : refs) {
         QString filePath = getTestDir().filePath(
@@ -1238,6 +1367,15 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
                     pContReadSource->getSignalInfo().frames2samples(kReadFrameCount));
 
             const auto& signalInfo = pContReadSource->getSignalInfo();
+            const SINT channelCount = signalInfo.frames2samples(1);
+            std::vector<MagnitudeFilterComparison> magnitudeComparisons;
+            std::vector<MagnitudeFilterComparison> singleFrameComparisons;
+            if (compareMagnitudeFilters) {
+                for (const auto& candidate : kMagnitudeFilterCandidates) {
+                    magnitudeComparisons.emplace_back(channelCount, candidate.weights, candidate.decibels);
+                    singleFrameComparisons.emplace_back(channelCount, candidate.weights, candidate.decibels);
+                }
+            }
             const auto pAnalysisTrack = Track::newTemporary();
             AnalyzerSilence analyzer(config());
             ASSERT_TRUE(analyzer.initialize(AnalyzerTrack(pAnalysisTrack),
@@ -1268,6 +1406,17 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
                 auto samples = std::span<const CSAMPLE>(&contReadData[0], sampleCount);
 
                 ASSERT_TRUE(analyzer.processSamples(samples.data(), sampleCount));
+                if (compareMagnitudeFilters) {
+                    for (size_t i = 0; i < magnitudeComparisons.size(); ++i) {
+                        magnitudeComparisons[i].process(samples);
+                        for (SINT offset = 0; offset < sampleCount &&
+                                        singleFrameComparisons[i].crossing() < 0.0;
+                                offset += channelCount) {
+                            singleFrameComparisons[i].process(samples.subspan(offset, channelCount));
+                        }
+                        ASSERT_EQ(magnitudeComparisons[i].crossing(), singleFrameComparisons[i].crossing());
+                    }
+                }
                 const SINT firstSoundSample = AnalyzerSilence::findFirstSoundInChunk(samples);
                 if (!rawSoundFound && firstSoundSample < static_cast<SINT>(samples.size())) {
                     rawSoundFound = true;
@@ -1313,21 +1462,61 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
             const double legacyFrame = static_cast<double>(ref.firstSoundSample) /
                     signalInfo.frames2samples(1);
             const double deltaFrames = chunkRelativeFrame - legacyFrame;
+            if (compareMagnitudeFilters) {
+                constexpr size_t kRawDbCandidateIndex = 13;
+                ASSERT_GE(magnitudeComparisons[kRawDbCandidateIndex].crossing(), 0.0);
+                EXPECT_EQ(firstSoundCue->getPosition().value(),
+                        std::max(0.0, std::round(magnitudeComparisons[kRawDbCandidateIndex].crossing() + 0.5)))
+                        << "raw dB comparison baseline mismatch: " << filePath.toStdString();
+                for (size_t i = 0; i < magnitudeComparisons.size(); ++i) {
+                    const double crossing = magnitudeComparisons[i].crossing();
+                    for (size_t j = 0; j < std::size(compensations); ++j) {
+                        auto& total = totals[i * std::size(compensations) + j];
+                        if (crossing < 0.0) {
+                            ++total.missing;
+                            continue;
+                        }
+                        const double position = std::max(0.0, std::round(crossing - compensations[j]));
+                        const double delta = position - rawSoundChunkStart - legacyFrame;
+                        total.maxAbsDelta = std::max(total.maxAbsDelta, std::abs(delta));
+                        if (delta == 0.0) {
+                            ++total.exact;
+                        } else if (delta < 0.0) {
+                            ++total.low;
+                        } else {
+                            ++total.high;
+                        }
+                        qInfo() << "Magnitude filter fixture:" << ref.path
+                                << "provider" << providerRegistration.getProvider()->getDisplayName()
+                                << "weights current-to-oldest" << kMagnitudeFilterCandidates[i].name
+                                << "compensation" << compensations[j]
+                                << "fractional crossing" << crossing
+                                << "reference" << legacyFrame
+                                << "cue" << position - rawSoundChunkStart
+                                << "delta" << delta;
+                    }
+                }
+            }
             compared = true;
+            const char* result;
             if (deltaFrames == 0.0) {
                 ++exactMatches;
-            } else if (std::abs(deltaFrames) <= kMaxFirstSoundOffsetFrames) {
-                ++withinTolerance;
+                result = "exact";
+            } else if (deltaFrames < 0.0) {
+                ++tooLow;
+                result = "too low";
             } else {
-                ++outsideTolerance;
+                ++tooHigh;
+                result = "too high";
             }
             qInfo() << "First sound cue comparison:" << ref.path
                     << "provider" << providerRegistration.getProvider()->getDisplayName()
                     << "chunk start frame" << rawSoundChunkStart
                     << "reference frame" << legacyFrame
                     << "saved cue frame" << chunkRelativeFrame
-                    << "delta frames" << deltaFrames;
-            EXPECT_NEAR(chunkRelativeFrame, legacyFrame, kMaxFirstSoundOffsetFrames)
+                    << "delta frames" << deltaFrames
+                    << "result" << result;
+            EXPECT_EQ(chunkRelativeFrame, legacyFrame)
                     << filePath.toStdString() << " "
                     << providerRegistration.getProvider()->getDisplayName().toStdString();
             break;
@@ -1340,9 +1529,25 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
     }
     qInfo() << "First sound cue comparison summary:"
             << "exact" << exactMatches
-            << "non-exact within tolerance" << withinTolerance
-            << "outside tolerance" << outsideTolerance
+            << "too low" << tooLow
+            << "too high" << tooHigh
             << "skipped" << skipped;
+    if (compareMagnitudeFilters) {
+        for (size_t i = 0; i < kMagnitudeFilterCandidates.size(); ++i) {
+            for (size_t j = 0; j < std::size(compensations); ++j) {
+                const auto& total = totals[i * std::size(compensations) + j];
+                qInfo() << "Magnitude filter summary:"
+                        << "weights current-to-oldest" << kMagnitudeFilterCandidates[i].name
+                        << "compensation" << compensations[j]
+                        << "exact" << total.exact
+                        << "low" << total.low
+                        << "high" << total.high
+                        << "missing crossing" << total.missing
+                        << "skipped fixtures" << skipped
+                        << "max absolute delta frames" << total.maxAbsDelta;
+            }
+        }
+    }
 }
 
 TEST_F(SoundSourceProxyTest, getTypeFromFile) {

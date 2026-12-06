@@ -18,7 +18,7 @@ namespace {
 
 mixxx::Logger kLogger("CachingReaderWorker");
 
-constexpr SINT kNumSoundFrameToVerify = 3;
+constexpr SINT kNumSoundFramesBeforeCue = 2;
 
 } // anonymous namespace
 
@@ -316,30 +316,30 @@ void CachingReaderWorker::verifyFirstSound(const CachingReaderChunk* pChunk,
         return;
     }
 
-    const int firstSoundIndex =
-            CachingReaderChunk::indexForFrame(static_cast<SINT>(
-                    m_firstSoundFrameToVerify.toLowerFrameBoundary()
-                            .value()));
+    const SINT cueFrame = static_cast<SINT>(m_firstSoundFrameToVerify.toLowerFrameBoundary().value());
+    if (m_pAudioSource->frameLength() <= 0 || cueFrame > m_pAudioSource->frameLength()) {
+        m_firstSoundFrameToVerify = mixxx::audio::FramePos();
+        return;
+    }
+    const int firstSoundIndex = CachingReaderChunk::indexForFrame(
+            std::min<SINT>(cueFrame, m_pAudioSource->frameLength() - 1));
     if (pChunk->getIndex() == firstSoundIndex) {
-        auto sampleBuffer = mixxx::SampleBuffer(
-                kNumSoundFrameToVerify * channelCount);
-        sampleBuffer.clear(); // we need to clear the buffer, for the case the
-                              // very first sample is the first sound.
-        SINT end = static_cast<SINT>(m_firstSoundFrameToVerify.toLowerFrameBoundary().value()) + 1;
         mixxx::IndexRange probeFrameIndexRange =
-                mixxx::IndexRange::between(end - kNumSoundFrameToVerify, end);
+                mixxx::IndexRange::between(
+                        std::max<SINT>(0, cueFrame - kNumSoundFramesBeforeCue),
+                        std::min<SINT>(m_pAudioSource->frameLength(), cueFrame + 1));
+        auto sampleBuffer = mixxx::SampleBuffer(probeFrameIndexRange.length() * channelCount);
         mixxx::IndexRange bufferedFrameIndexRange =
                 pChunk->readBufferedSampleFrames(
                         sampleBuffer.data(), channelCount, probeFrameIndexRange);
-        const SINT requiredStart = std::max<SINT>(0, probeFrameIndexRange.start());
         if (bufferedFrameIndexRange.end() != probeFrameIndexRange.end() ||
-                bufferedFrameIndexRange.start() > requiredStart) {
+                bufferedFrameIndexRange.start() != probeFrameIndexRange.start()) {
             qWarning() << "skipping verifyFirstSound()";
             m_firstSoundFrameToVerify = mixxx::audio::FramePos();
             return;
         }
         if (AnalyzerSilence::verifyFirstSound(sampleBuffer.span(),
-                    mixxx::audio::FramePos(2),
+                    mixxx::audio::FramePos(cueFrame - probeFrameIndexRange.start()),
                     channelCount)) {
             qDebug() << "First sound found at the previously stored position";
         } else {

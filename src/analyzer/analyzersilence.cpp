@@ -12,11 +12,22 @@ namespace {
 // This threshold must not be changed, because this value is also used to
 // verify that the track samples have not changed since the last analysis
 constexpr CSAMPLE kSilenceThreshold = 0.001f; // -60 dB
+constexpr CSAMPLE kFirstSoundThresholdDb = -60.0f;
+constexpr CSAMPLE kFirstSoundFloorDb = -120.0f;
+constexpr double kFirstSoundCompensationFrames = -0.5;
 // TODO: Change the above line to:
 //constexpr CSAMPLE kSilenceThreshold = db2ratio(-60.0f);
 
-CSAMPLE meanMagnitude(CSAMPLE previous, CSAMPLE current) {
-    return 0.5f * std::abs(previous) + 0.5f * std::abs(current);
+CSAMPLE sampleDecibels(CSAMPLE sample) {
+    return 20.0f * std::log10(std::max(0.000001f, std::abs(sample)));
+}
+
+SINT compensatedCrossingFrame(SINT frame, CSAMPLE previous, CSAMPLE current) {
+    const double crossing = frame == 0 ? 0.0 :
+            static_cast<double>(frame) - 1.0 +
+                    (static_cast<double>(kFirstSoundThresholdDb) - previous) /
+                            (static_cast<double>(current) - previous);
+    return static_cast<SINT>(std::max(0.0, std::round(crossing - kFirstSoundCompensationFrames)));
 }
 
 bool shouldAnalyze(TrackPointer pTrack) {
@@ -61,7 +72,7 @@ bool AnalyzerSilence::initialize(const AnalyzerTrack& track,
     m_signalStart = -1;
     m_signalEnd = -1;
     m_channelCount = channelCount;
-    m_previousSamples.assign(channelCount, 0.0f);
+    m_previousDecibels.assign(channelCount, kFirstSoundFloorDb);
 
     return true;
 }
@@ -89,17 +100,26 @@ bool AnalyzerSilence::verifyFirstSound(
     }
     const auto frameCount = samples.size() / channelCount;
     const double targetFrame = firstSoundFrame.toLowerFrameBoundary().value();
-    if (targetFrame < 1 || targetFrame >= static_cast<double>(frameCount)) {
+    if (targetFrame < 0 || targetFrame > static_cast<double>(frameCount) || frameCount == 0) {
         return false;
     }
-    for (size_t frameIdx = 1; frameIdx <= static_cast<size_t>(targetFrame); ++frameIdx) {
+    const auto target = static_cast<size_t>(targetFrame);
+    const auto lastFrame = std::min(target, frameCount - 1);
+    for (size_t frameIdx = 0; frameIdx <= lastFrame; ++frameIdx) {
+        SINT earliestCue = static_cast<SINT>(frameCount + 1);
+        bool found = false;
         for (SINT chIdx = 0; chIdx < channelCount; ++chIdx) {
-            const CSAMPLE filtered = meanMagnitude(
-                    samples[(frameIdx - 1) * channelCount + chIdx],
-                    samples[frameIdx * channelCount + chIdx]);
-            if (filtered >= kSilenceThreshold) {
-                return frameIdx == static_cast<size_t>(targetFrame);
+            const CSAMPLE current = sampleDecibels(samples[frameIdx * channelCount + chIdx]);
+            if (current >= kFirstSoundThresholdDb) {
+                const CSAMPLE previous = frameIdx == 0 ? kFirstSoundFloorDb :
+                        sampleDecibels(samples[(frameIdx - 1) * channelCount + chIdx]);
+                earliestCue = std::min(earliestCue,
+                        compensatedCrossingFrame(static_cast<SINT>(frameIdx), previous, current));
+                found = true;
             }
+        }
+        if (found) {
+            return earliestCue == static_cast<SINT>(target);
         }
     }
     return false;
@@ -110,14 +130,18 @@ bool AnalyzerSilence::processSamples(const CSAMPLE* pIn, SINT count) {
 
     std::span<const CSAMPLE> samples = mixxx::spanutil::spanFromPtrLen(pIn, count);
     if (m_signalStart < 0) {
-        for (SINT sampleIdx = 0; sampleIdx < count; ++sampleIdx) {
-            const auto channel = sampleIdx % m_channelCount;
-            const CSAMPLE filtered = meanMagnitude(m_previousSamples[channel], pIn[sampleIdx]);
-            m_previousSamples[channel] = pIn[sampleIdx];
-            if (filtered >= kSilenceThreshold) {
-                const double compensatedFrame =
-                        static_cast<double>(m_framesProcessed + sampleIdx / m_channelCount) - 0.5;
-                m_signalStart = static_cast<SINT>(std::max(0.0, std::round(compensatedFrame)));
+        for (SINT frame = 0; frame < numFrames; ++frame) {
+            for (SINT channel = 0; channel < m_channelCount; ++channel) {
+                const CSAMPLE sample = pIn[frame * m_channelCount + channel];
+                const CSAMPLE current = sampleDecibels(sample);
+                if (current >= kFirstSoundThresholdDb) {
+                    const SINT crossing = compensatedCrossingFrame(
+                            m_framesProcessed + frame, m_previousDecibels[channel], current);
+                    m_signalStart = m_signalStart < 0 ? crossing : std::min(m_signalStart, crossing);
+                }
+                m_previousDecibels[channel] = current;
+            }
+            if (m_signalStart >= 0) {
                 break;
             }
         }

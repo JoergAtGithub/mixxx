@@ -55,7 +55,7 @@ class AnalyzerSilence : public Analyzer {
   private:
     UserSettingsPointer m_pConfig;
     mixxx::audio::ChannelCount m_channelCount;
-    std::vector<CSAMPLE> m_previousSamples;
+    std::vector<CSAMPLE> m_previousDecibels;
     SINT m_framesProcessed;
     SINT m_signalStart;
     SINT m_signalEnd;
