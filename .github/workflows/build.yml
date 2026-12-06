@@ -565,13 +565,13 @@ jobs:
         run: ctest --timeout 45 --verbose -R '^SoundSourceProxyTest[.]compareFirstSoundFilterAcrossProviders$'
         working-directory: build
 
-      - name: "[macOS] Compare MP3 decoder output"
-        if: ${{ !cancelled() && runner.os == 'macOS' && (steps.ctest.outcome == 'success' || steps.ctest.outcome == 'failure') }}
+      - name: "Compare first-sound cue positions"
+        if: ${{ !cancelled() && (steps.ctest.outcome == 'success' || steps.ctest.outcome == 'failure') }}
         run: ctest --timeout 45 --verbose -R '^SoundSourceProxyTest[.]firstSoundTest$'
         working-directory: build
         env:
           GTEST_COLOR: 1
-          MIXXX_COREAUDIO_DIAGNOSTICS: '-vbr.mp3'
+          MIXXX_COREAUDIO_DIAGNOSTICS: ${{ runner.os == 'macOS' && '-vbr.mp3' || '' }}
 
       - name: "[Windows] Sign executables"
         env:

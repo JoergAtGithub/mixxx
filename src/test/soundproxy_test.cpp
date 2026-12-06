@@ -5,6 +5,7 @@
 #include <QtDebug>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -1207,6 +1208,10 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
             {QStringLiteral("cover-test-øé~ł€˚.wav"), 1166},
             {QStringLiteral("cover-test-øé~ł€˚.wv"), 1166}};
 
+    int exactMatches = 0;
+    int withinTolerance = 0;
+    int outsideTolerance = 0;
+    int skipped = 0;
     QStringList values;
     for (const auto& ref : refs) {
         QString filePath = getTestDir().filePath(
@@ -1216,6 +1221,7 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
         const auto fileUrl = QUrl::fromLocalFile(filePath);
         const auto providerRegistrations =
                 SoundSourceProxy::allProviderRegistrationsForUrl(fileUrl);
+        bool compared = false;
         for (const auto& providerRegistration : providerRegistrations) {
             mixxx::AudioSourcePointer pContReadSource = openAudioSource(
                     filePath,
@@ -1306,12 +1312,37 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
             const double chunkRelativeFrame = firstSoundCue->getPosition().value() - rawSoundChunkStart;
             const double legacyFrame = static_cast<double>(ref.firstSoundSample) /
                     signalInfo.frames2samples(1);
+            const double deltaFrames = chunkRelativeFrame - legacyFrame;
+            compared = true;
+            if (deltaFrames == 0.0) {
+                ++exactMatches;
+            } else if (std::abs(deltaFrames) <= kMaxFirstSoundOffsetFrames) {
+                ++withinTolerance;
+            } else {
+                ++outsideTolerance;
+            }
+            qInfo() << "First sound cue comparison:" << ref.path
+                    << "provider" << providerRegistration.getProvider()->getDisplayName()
+                    << "chunk start frame" << rawSoundChunkStart
+                    << "reference frame" << legacyFrame
+                    << "saved cue frame" << chunkRelativeFrame
+                    << "delta frames" << deltaFrames;
             EXPECT_NEAR(chunkRelativeFrame, legacyFrame, kMaxFirstSoundOffsetFrames)
                     << filePath.toStdString() << " "
                     << providerRegistration.getProvider()->getDisplayName().toStdString();
             break;
         }
+        if (!compared) {
+            ++skipped;
+            qInfo() << "First sound cue comparison: skipped" << ref.path
+                    << "no provider could open the fixture";
+        }
     }
+    qInfo() << "First sound cue comparison summary:"
+            << "exact" << exactMatches
+            << "non-exact within tolerance" << withinTolerance
+            << "outside tolerance" << outsideTolerance
+            << "skipped" << skipped;
 }
 
 TEST_F(SoundSourceProxyTest, getTypeFromFile) {
