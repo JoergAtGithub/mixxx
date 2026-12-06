@@ -234,6 +234,27 @@ TEST_F(AnalyzerSilenceTest, FilteredFirstSoundPreservesHistoryAcrossChunks) {
             pTrack->findCueByType(mixxx::CueType::N60dBSound)->getPosition());
 }
 
+TEST_F(AnalyzerSilenceTest, MeanMagnitudeDetectsOppositePolarityAcrossChunks) {
+    pTrackSampleData[2] = 0.0016f;
+    pTrackSampleData[4] = -0.0006f;
+    ASSERT_TRUE(analyzerSilence.initialize(AnalyzerTrack(pTrack),
+            pTrack->getSampleRate(),
+            kChannelCount,
+            kTrackLengthFrames));
+    ASSERT_TRUE(analyzerSilence.processSamples(pTrackSampleData.data(), 4));
+    ASSERT_TRUE(analyzerSilence.processSamples(pTrackSampleData.data() + 4,
+            nTrackSampleDataLength - 4));
+    analyzerSilence.storeResults(pTrack);
+    const auto cue = pTrack->findCueByType(mixxx::CueType::N60dBSound);
+    ASSERT_TRUE(cue);
+    EXPECT_EQ(mixxx::audio::FramePos(2), cue->getPosition());
+    EXPECT_EQ(cue->getPosition(), pTrack->getMainCuePosition());
+    EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
+            std::span<const CSAMPLE>(pTrackSampleData).first(6),
+            cue->getPosition(),
+            kChannelCount));
+}
+
 TEST_F(AnalyzerSilenceTest, FilteredSoundAfterLastRawSoundAcrossChunks) {
     pTrackSampleData[2] = 0.0018f;
     pTrackSampleData[4] = 0.0004f;
@@ -316,6 +337,23 @@ TEST_F(AnalyzerSilenceTest, VerifyFirstSound) {
     EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
             std::span<const CSAMPLE>(trackStart).first(5),
             mixxx::audio::FramePos(2), kChannelCount));
+}
+
+TEST_F(AnalyzerSilenceTest, VerifyMeanMagnitudeOppositePolarity) {
+    const std::vector<CSAMPLE> positiveThenNegative{
+            0.0f, 0.0f, 0.0016f, 0.0f, -0.0006f, 0.0f};
+    const std::vector<CSAMPLE> negativeThenPositive{
+            0.0f, 0.0f, -0.0016f, 0.0f, 0.0006f, 0.0f};
+    const std::vector<CSAMPLE> belowThreshold{
+            0.0f, 0.0f, 0.0014f, 0.0f, -0.0004f, 0.0f};
+    for (const auto& samples : {positiveThenNegative, negativeThenPositive}) {
+        EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
+                samples, mixxx::audio::FramePos(1), kChannelCount));
+        EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
+                samples, mixxx::audio::FramePos(2), kChannelCount));
+    }
+    EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
+            belowThreshold, mixxx::audio::FramePos(2), kChannelCount));
 }
 
 TEST_F(AnalyzerSilenceTest, VerifyOriginalSamplesWithFilter) {

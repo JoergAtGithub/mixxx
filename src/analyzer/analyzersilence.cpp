@@ -15,6 +15,10 @@ constexpr CSAMPLE kSilenceThreshold = 0.001f; // -60 dB
 // TODO: Change the above line to:
 //constexpr CSAMPLE kSilenceThreshold = db2ratio(-60.0f);
 
+CSAMPLE meanMagnitude(CSAMPLE previous, CSAMPLE current) {
+    return 0.5f * std::abs(previous) + 0.5f * std::abs(current);
+}
+
 bool shouldAnalyze(TrackPointer pTrack) {
     CuePointer pIntroCue = pTrack->findCueByType(mixxx::CueType::Intro);
     CuePointer pOutroCue = pTrack->findCueByType(mixxx::CueType::Outro);
@@ -90,9 +94,10 @@ bool AnalyzerSilence::verifyFirstSound(
     }
     for (size_t frameIdx = 1; frameIdx <= static_cast<size_t>(targetFrame); ++frameIdx) {
         for (SINT chIdx = 0; chIdx < channelCount; ++chIdx) {
-            const CSAMPLE filtered = 0.5f * samples[(frameIdx - 1) * channelCount + chIdx] +
-                    0.5f * samples[frameIdx * channelCount + chIdx];
-            if (std::abs(filtered) >= kSilenceThreshold) {
+            const CSAMPLE filtered = meanMagnitude(
+                    samples[(frameIdx - 1) * channelCount + chIdx],
+                    samples[frameIdx * channelCount + chIdx]);
+            if (filtered >= kSilenceThreshold) {
                 return frameIdx == static_cast<size_t>(targetFrame);
             }
         }
@@ -107,9 +112,9 @@ bool AnalyzerSilence::processSamples(const CSAMPLE* pIn, SINT count) {
     if (m_signalStart < 0) {
         for (SINT sampleIdx = 0; sampleIdx < count; ++sampleIdx) {
             const auto channel = sampleIdx % m_channelCount;
-            const CSAMPLE filtered = 0.5f * pIn[sampleIdx] + 0.5f * m_previousSamples[channel];
+            const CSAMPLE filtered = meanMagnitude(m_previousSamples[channel], pIn[sampleIdx]);
             m_previousSamples[channel] = pIn[sampleIdx];
-            if (std::abs(filtered) >= kSilenceThreshold) {
+            if (filtered >= kSilenceThreshold) {
                 const double compensatedFrame =
                         static_cast<double>(m_framesProcessed + sampleIdx / m_channelCount) - 0.5;
                 m_signalStart = static_cast<SINT>(std::max(0.0, std::round(compensatedFrame)));
