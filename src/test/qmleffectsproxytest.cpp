@@ -651,26 +651,27 @@ Item {
     window.show();
     ASSERT_TRUE(QTest::qWaitForWindowExposed(&window));
     ASSERT_TRUE(QMetaObject::invokeMethod(root.get(), "capture"));
+    auto* capturedItem = root->property("capturedItem").value<QObject*>();
+    ASSERT_NE(nullptr, capturedItem);
     QVariant result;
     ASSERT_TRUE(QMetaObject::invokeMethod(root.get(), "preview", Q_RETURN_ARG(QVariant, result)));
     EXPECT_TRUE(result.toBool());
     EXPECT_EQ(QStringLiteral("parameter1"), root->property("draggedKey").toString());
-    QTest::qWait(20);
     ASSERT_TRUE(QMetaObject::invokeMethod(
             root.get(), "capturedIndex", Q_RETURN_ARG(QVariant, result)));
     EXPECT_EQ(3, result.toInt());
-    EXPECT_EQ(150, root->property("capturedItem").value<QObject*>()->property("x").toInt());
+    QTRY_COMPARE(capturedItem->property("x").toInt(), 150);
     ASSERT_TRUE(QMetaObject::invokeMethod(root.get(),
             "keyAt",
             Q_RETURN_ARG(QVariant, result),
             Q_ARG(QVariant, 0)));
     EXPECT_EQ(QStringLiteral("button_parameter1"), result.toString());
     ASSERT_TRUE(QMetaObject::invokeMethod(root.get(), "cancel"));
-    QTest::qWait(20);
     EXPECT_TRUE(root->property("draggedKey").toString().isEmpty());
     ASSERT_TRUE(QMetaObject::invokeMethod(
             root.get(), "capturedIndex", Q_RETURN_ARG(QVariant, result)));
     EXPECT_EQ(0, result.toInt());
+    QTRY_COMPARE(capturedItem->property("x").toInt(), 0);
     ASSERT_TRUE(QMetaObject::invokeMethod(root.get(), "preview", Q_RETURN_ARG(QVariant, result)));
     EXPECT_TRUE(result.toBool());
     ASSERT_TRUE(QMetaObject::invokeMethod(root.get(), "replaceModel"));
