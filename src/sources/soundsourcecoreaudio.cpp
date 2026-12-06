@@ -58,6 +58,7 @@ SoundSourceCoreAudio::SoundSourceCoreAudio(QUrl url)
         : SoundSource(url),
           LegacyAudioSourceAdapter(this, this),
           m_bFileIsMp3(false),
+          m_logDiagnostics(false),
           m_leadingFrames(0),
           m_seekPrefetchFrames(0) {
 }
@@ -71,6 +72,9 @@ SoundSource::OpenResult SoundSourceCoreAudio::tryOpen(
         OpenMode /*mode*/,
         const OpenParams& params) {
     const QString fileName(getLocalFileName());
+    const QByteArray diagnosticsSuffix = qgetenv("MIXXX_COREAUDIO_DIAGNOSTICS");
+    m_logDiagnostics = !diagnosticsSuffix.isEmpty() &&
+            fileName.endsWith(QString::fromUtf8(diagnosticsSuffix));
 
     //Open the audio file.
     OSStatus err;
@@ -179,6 +183,15 @@ SoundSource::OpenResult SoundSourceCoreAudio::tryOpen(
     UInt32 piSize = sizeof(AudioConverterPrimeInfo);
     memset(&primeInfo, 0, piSize);
     err = AudioConverterGetProperty(acRef, kAudioConverterPrimeInfo, &piSize, &primeInfo);
+    if (m_logDiagnostics) {
+        kLogger.info() << "CoreAudio diagnostics for" << fileName
+                       << "prime status" << err
+                       << "leading frames" << primeInfo.leadingFrames
+                       << "trailing frames" << primeInfo.trailingFrames
+                       << "input channels" << m_inputFormat.mChannelsPerFrame
+                       << "output channels" << m_outputFormat.NumberChannels()
+                       << "sample rate" << m_inputFormat.mSampleRate;
+    }
     switch (err) {
     case noErr:
         VERIFY_OR_DEBUG_ASSERT(primeInfo.trailingFrames == 0) {
@@ -227,6 +240,7 @@ void SoundSourceCoreAudio::close() {
 SINT SoundSourceCoreAudio::seekSampleFrame(SINT frameIndex) {
     DEBUG_ASSERT(isValidFrameIndex(frameIndex));
 
+    const SINT requestedFrameIndex = frameIndex;
     // Prefetch frames for sample-accurate decoding
     const SINT prefetchFrames = math_min(frameIndex, m_seekPrefetchFrames);
     OSStatus err = ExtAudioFileSeek(m_audioFile, frameIndex - prefetchFrames);
@@ -251,6 +265,18 @@ SINT SoundSourceCoreAudio::seekSampleFrame(SINT frameIndex) {
             // Adjust the frame index to reflect the current position
             frameIndex -= prefetchFrames - prefetchedFrames;
         }
+    }
+    if (m_logDiagnostics) {
+        SInt64 actualFrameIndex = 0;
+        const OSStatus tellStatus = ExtAudioFileTell(m_audioFile, &actualFrameIndex);
+        kLogger.info() << "CoreAudio seek diagnostics: requested frame"
+                       << requestedFrameIndex
+                       << "seek target" << requestedFrameIndex - prefetchFrames
+                       << "prefetch frames" << prefetchFrames
+                       << "seek status" << err
+                       << "tell status" << tellStatus
+                       << "actual frame" << actualFrameIndex
+                       << "returned frame" << frameIndex;
     }
     return frameIndex;
 }
@@ -292,6 +318,12 @@ SINT SoundSourceCoreAudio::readSampleFrames(
 
         UInt32 numFramesToReadInOut = numFramesToRead; // input/output parameter
         OSStatus err = ExtAudioFileRead(m_audioFile, &numFramesToReadInOut, &fillBufList);
+        if (m_logDiagnostics) {
+            kLogger.info() << "CoreAudio read diagnostics: requested frames"
+                           << numFramesToRead
+                           << "status" << err
+                           << "reported frames" << numFramesToReadInOut;
+        }
         // TODO(uklotz): Should this be handled?
         Q_UNUSED(err);
         if (0 == numFramesToReadInOut) {
