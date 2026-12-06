@@ -99,8 +99,8 @@ jobs:
             artifacts_name: macOS Intel DMG
             artifacts_path: build/*.dmg
             artifacts_slug: macos-macosintel
-          - name: macOS 15 arm64
-            os: macos-26
+          - name: macOS arm64
+            os: macos-latest
             cmake_args: >-
               -DBULK=ON
               -DCOREAUDIO=ON
