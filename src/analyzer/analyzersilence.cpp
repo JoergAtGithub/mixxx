@@ -1,5 +1,8 @@
 #include "analyzer/analyzersilence.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "analyzer/analyzertrack.h"
 #include "analyzer/constants.h"
 #include "track/track.h"
@@ -54,6 +57,7 @@ bool AnalyzerSilence::initialize(const AnalyzerTrack& track,
     m_signalStart = -1;
     m_signalEnd = -1;
     m_channelCount = channelCount;
+    m_previousSamples.assign(channelCount, 0.0f);
 
     return true;
 }
@@ -75,10 +79,23 @@ bool AnalyzerSilence::verifyFirstSound(
         std::span<const CSAMPLE> samples,
         mixxx::audio::FramePos firstSoundFrame,
         mixxx::audio::ChannelCount channelCount) {
-    const SINT firstSoundSample = findFirstSoundInChunk(samples);
-    if (firstSoundSample < static_cast<SINT>(samples.size())) {
-        return mixxx::audio::FramePos::fromSamplePos(firstSoundSample, channelCount)
-                       .toLowerFrameBoundary() == firstSoundFrame.toLowerFrameBoundary();
+    if (channelCount <= 0 || samples.size() % channelCount != 0 ||
+            !firstSoundFrame.isValid()) {
+        return false;
+    }
+    const auto frameCount = samples.size() / channelCount;
+    const double targetFrame = firstSoundFrame.toLowerFrameBoundary().value();
+    if (targetFrame < 1 || targetFrame >= static_cast<double>(frameCount)) {
+        return false;
+    }
+    for (size_t frameIdx = 1; frameIdx <= static_cast<size_t>(targetFrame); ++frameIdx) {
+        for (SINT chIdx = 0; chIdx < channelCount; ++chIdx) {
+            const CSAMPLE filtered = 0.5f * samples[(frameIdx - 1) * channelCount + chIdx] +
+                    0.5f * samples[frameIdx * channelCount + chIdx];
+            if (std::abs(filtered) >= kSilenceThreshold) {
+                return frameIdx == static_cast<size_t>(targetFrame);
+            }
+        }
     }
     return false;
 }
@@ -88,16 +105,21 @@ bool AnalyzerSilence::processSamples(const CSAMPLE* pIn, SINT count) {
 
     std::span<const CSAMPLE> samples = mixxx::spanutil::spanFromPtrLen(pIn, count);
     if (m_signalStart < 0) {
-        const SINT firstSoundSample = findFirstSoundInChunk(samples);
-        if (firstSoundSample < count) {
-            m_signalStart = m_framesProcessed + firstSoundSample / m_channelCount;
+        for (SINT sampleIdx = 0; sampleIdx < count; ++sampleIdx) {
+            const auto channel = sampleIdx % m_channelCount;
+            const CSAMPLE filtered = 0.5f * pIn[sampleIdx] + 0.5f * m_previousSamples[channel];
+            m_previousSamples[channel] = pIn[sampleIdx];
+            if (std::abs(filtered) >= kSilenceThreshold) {
+                const double compensatedFrame =
+                        static_cast<double>(m_framesProcessed + sampleIdx / m_channelCount) - 0.5;
+                m_signalStart = static_cast<SINT>(std::max(0.0, std::round(compensatedFrame)));
+                break;
+            }
         }
     }
-    if (m_signalStart >= 0) {
-        const SINT lastSoundSample = findLastSoundInChunk(samples);
-        if (lastSoundSample >= 0) {
-            m_signalEnd = m_framesProcessed + lastSoundSample / m_channelCount + 1;
-        }
+    const SINT lastSoundSample = findLastSoundInChunk(samples);
+    if (lastSoundSample >= 0) {
+        m_signalEnd = m_framesProcessed + lastSoundSample / m_channelCount + 1;
     }
 
     m_framesProcessed += numFrames;
@@ -113,6 +135,9 @@ void AnalyzerSilence::storeResults(TrackPointer pTrack) {
     }
     if (m_signalEnd < 0) {
         m_signalEnd = m_framesProcessed;
+    }
+    if (m_signalStart < m_framesProcessed) {
+        m_signalEnd = std::max(m_signalEnd, m_signalStart + 1);
     }
 
     const auto firstSoundPosition = mixxx::audio::FramePos(m_signalStart);

@@ -1,3 +1,4 @@
+#include <QDir>
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -39,6 +40,98 @@ const SINT kBufferSizes[] = {
 const SINT kMaxReadFrameCount = kBufferSizes[sizeof(kBufferSizes) / sizeof(kBufferSizes[0]) - 1];
 
 const CSAMPLE kMaxDecodingError = 0.01f;
+
+class FirstSoundFilterComparison {
+  public:
+    explicit FirstSoundFilterComparison(SINT channelCount,
+            std::vector<CSAMPLE> weights = {0.5f, 0.5f})
+            : m_channelCount(channelCount),
+              m_weights(std::move(weights)),
+              m_previousSamples(channelCount * (m_weights.size() - 1), 0),
+              m_samplesProcessed(0),
+              m_originalSample(-1),
+              m_filteredSample(-1) {
+    }
+
+    void process(std::span<const CSAMPLE> samples) {
+        ASSERT_GT(m_channelCount, 0);
+        ASSERT_FALSE(m_weights.empty());
+        ASSERT_EQ(samples.size() % m_channelCount, 0);
+
+        if (m_originalSample >= 0 && m_filteredSample >= 0) {
+            return;
+        }
+
+        if (m_originalSample < 0) {
+            const SINT sample = AnalyzerSilence::findFirstSoundInChunk(samples);
+            if (sample < static_cast<SINT>(samples.size())) {
+                m_originalSample = m_samplesProcessed + sample;
+            }
+        }
+
+        std::vector<CSAMPLE> filteredSamples(samples.size());
+        for (size_t sample = 0; sample < samples.size(); ++sample) {
+            const size_t channel = sample % m_channelCount;
+            CSAMPLE filtered = m_weights[0] * samples[sample];
+            for (size_t tap = 1; tap < m_weights.size(); ++tap) {
+                filtered += m_weights[tap] * m_previousSamples[(tap - 1) * m_channelCount + channel];
+            }
+            for (size_t tap = m_weights.size() - 1; tap > 1; --tap) {
+                m_previousSamples[(tap - 1) * m_channelCount + channel] =
+                        m_previousSamples[(tap - 2) * m_channelCount + channel];
+            }
+            if (m_weights.size() > 1) {
+                m_previousSamples[channel] = samples[sample];
+            }
+            filteredSamples[sample] = filtered;
+        }
+        if (m_filteredSample < 0) {
+            const SINT sample = AnalyzerSilence::findFirstSoundInChunk(filteredSamples);
+            if (sample < static_cast<SINT>(filteredSamples.size())) {
+                m_filteredSample = m_samplesProcessed + sample;
+            }
+        }
+        m_samplesProcessed += static_cast<SINT>(samples.size());
+    }
+
+    SINT originalSample() const {
+        return m_originalSample;
+    }
+
+    SINT filteredSample() const {
+        return m_filteredSample;
+    }
+
+  private:
+    size_t m_channelCount;
+    std::vector<CSAMPLE> m_weights;
+    std::vector<CSAMPLE> m_previousSamples;
+    SINT m_samplesProcessed;
+    SINT m_originalSample;
+    SINT m_filteredSample;
+};
+
+struct FirstSoundFilterCandidate {
+    const char* name;
+    std::vector<CSAMPLE> weights;
+};
+
+const std::vector<FirstSoundFilterCandidate> kFirstSoundFilterCandidates{
+        {"1/8,7/8", {1.f / 8, 7.f / 8}},
+        {"1/4,3/4", {1.f / 4, 3.f / 4}},
+        {"1/3,2/3", {1.f / 3, 2.f / 3}},
+        {"1/2,1/2", {1.f / 2, 1.f / 2}},
+        {"2/3,1/3", {2.f / 3, 1.f / 3}},
+        {"3/4,1/4", {3.f / 4, 1.f / 4}},
+        {"7/8,1/8", {7.f / 8, 1.f / 8}},
+        {"0.5,0.3,0.2", {0.5f, 0.3f, 0.2f}},
+        {"0.2,0.3,0.5", {0.2f, 0.3f, 0.5f}},
+        {"0.6,0.3,0.1", {0.6f, 0.3f, 0.1f}},
+        {"0.1,0.3,0.6", {0.1f, 0.3f, 0.6f}},
+        {"0.7,0.2,0.1", {0.7f, 0.2f, 0.1f}},
+        {"0.1,0.2,0.7", {0.1f, 0.2f, 0.7f}},
+        {"0.25,0.5,0.25", {0.25f, 0.5f, 0.25f}},
+};
 
 std::vector<std::string> supportedFileNameSuffixes() {
     const std::vector<std::string> availableFileNameSuffixes = {
@@ -91,6 +184,110 @@ std::vector<std::string> supportedFileNameSuffixes() {
 }
 
 } // anonymous namespace
+
+TEST(FirstSoundFilterComparisonTest, Silence) {
+    const std::vector<CSAMPLE> samples(8, 0);
+    FirstSoundFilterComparison comparison(2);
+    comparison.process(samples);
+    EXPECT_EQ(-1, comparison.originalSample());
+    EXPECT_EQ(-1, comparison.filteredSample());
+}
+
+TEST(FirstSoundFilterComparisonTest, FirstFrameUsesZeroHistory) {
+    for (const CSAMPLE sample : {0.002f, -0.002f}) {
+        FirstSoundFilterComparison comparison(1);
+        const std::vector<CSAMPLE> samples{sample};
+        comparison.process(samples);
+        EXPECT_EQ(0, comparison.originalSample());
+        EXPECT_EQ(0, comparison.filteredSample());
+    }
+}
+
+TEST(FirstSoundFilterComparisonTest, ThresholdBoundary) {
+    const std::vector<CSAMPLE> samples{0.000999f, 0, 0.001f, 0, 0.002f};
+    FirstSoundFilterComparison comparison(1);
+    comparison.process(samples);
+    EXPECT_EQ(2, comparison.originalSample());
+    EXPECT_EQ(4, comparison.filteredSample());
+}
+
+TEST(FirstSoundFilterComparisonTest, PreservesHistoryAcrossChunks) {
+    const std::vector<CSAMPLE> samples{0.0018f, 0.0004f, 0};
+    FirstSoundFilterComparison whole(1);
+    FirstSoundFilterComparison split(1);
+    whole.process(samples);
+    split.process(std::span<const CSAMPLE>(samples).first(1));
+    split.process(std::span<const CSAMPLE>(samples).subspan(1));
+    EXPECT_EQ(0, whole.originalSample());
+    EXPECT_EQ(1, whole.filteredSample());
+    EXPECT_EQ(whole.originalSample(), split.originalSample());
+    EXPECT_EQ(whole.filteredSample(), split.filteredSample());
+}
+
+TEST(FirstSoundFilterComparisonTest, FiltersChannelsIndependently) {
+    const std::vector<CSAMPLE> samples{0.0001f, 0.0018f, 0.0001f, 0.0018f};
+    FirstSoundFilterComparison comparison(2);
+    comparison.process(samples);
+    EXPECT_EQ(1, comparison.originalSample());
+    EXPECT_EQ(3, comparison.filteredSample());
+}
+
+TEST(FirstSoundFilterComparisonTest, SuppressesShortTransient) {
+    const std::vector<CSAMPLE> samples{0, 0.0015f, 0, 0.0022f, 0};
+    FirstSoundFilterComparison comparison(1);
+    comparison.process(samples);
+    EXPECT_EQ(1, comparison.originalSample());
+    EXPECT_EQ(3, comparison.filteredSample());
+}
+
+TEST(FirstSoundFilterComparisonTest, OppositePolarityCanCancel) {
+    const std::vector<CSAMPLE> samples{0.0018f, -0.0018f, 0.0018f, -0.0018f};
+    FirstSoundFilterComparison comparison(1);
+    comparison.process(samples);
+    EXPECT_EQ(0, comparison.originalSample());
+    EXPECT_EQ(-1, comparison.filteredSample());
+}
+
+TEST(FirstSoundFilterComparisonTest, WeightsStartWithCurrentFrame) {
+    const std::vector<CSAMPLE> samples{0.002f, 0, 0};
+    FirstSoundFilterComparison currentHeavy(1, {0.7f, 0.2f, 0.1f});
+    FirstSoundFilterComparison oldestHeavy(1, {0.1f, 0.2f, 0.7f});
+    currentHeavy.process(samples);
+    oldestHeavy.process(samples);
+    EXPECT_EQ(0, currentHeavy.filteredSample());
+    EXPECT_EQ(2, oldestHeavy.filteredSample());
+}
+
+TEST(FirstSoundFilterComparisonTest, ThreeTapHistoryAcrossChunksAndChannels) {
+    const std::vector<CSAMPLE> samples{0.002f, 0, 0, 0, 0, 0};
+    FirstSoundFilterComparison whole(2, {0.1f, 0.2f, 0.7f});
+    FirstSoundFilterComparison split(2, {0.1f, 0.2f, 0.7f});
+    whole.process(samples);
+    for (size_t offset = 0; offset < samples.size(); offset += 2) {
+        split.process(std::span<const CSAMPLE>(samples).subspan(offset, 2));
+    }
+    EXPECT_EQ(0, whole.originalSample());
+    EXPECT_EQ(4, whole.filteredSample());
+    EXPECT_EQ(whole.originalSample(), split.originalSample());
+    EXPECT_EQ(whole.filteredSample(), split.filteredSample());
+}
+
+TEST(FirstSoundFilterComparisonTest, LoggedMacOSSampleCrossings) {
+    const std::vector<CSAMPLE> intel{
+            -0.000974378199f, -0.000998484436f, -0.00096949318f,
+            0, 0.000983190257f, 0.00125354575f};
+    const std::vector<CSAMPLE> arm{
+            -0.0009765625f, -0.00100708008f, -0.0009765625f,
+            0, 0.0009765625f, 0.0012512207f};
+    FirstSoundFilterComparison intelComparison(1);
+    FirstSoundFilterComparison armComparison(1);
+    intelComparison.process(intel);
+    armComparison.process(arm);
+    EXPECT_EQ(5, intelComparison.originalSample());
+    EXPECT_EQ(1, armComparison.originalSample());
+    EXPECT_EQ(5, intelComparison.filteredSample());
+    EXPECT_EQ(5, armComparison.filteredSample());
+}
 
 class SoundSourceProxyTest : public MixxxTest, SoundSourceProviderRegistration {
   protected:
@@ -831,6 +1028,112 @@ TEST_F(SoundSourceProxyTest, regressionTestCachingReaderChunkJumpForward) {
             }
         }
     }
+}
+
+TEST_F(SoundSourceProxyTest, compareFirstSoundFilterAcrossProviders) {
+    constexpr SINT kReadFrameCount = 2000;
+    const QDir fixtureDir(getTestDir().filePath(QStringLiteral("id3-test-data")));
+    const auto files = fixtureDir.entryInfoList(
+            QStringList{QStringLiteral("cover-test*"),
+                    QStringLiteral("all.mp3"),
+                    QStringLiteral("artist.mp3"),
+                    QStringLiteral("empty.mp3"),
+                    QStringLiteral("TOAL_TPE2.mp3")},
+            QDir::Files,
+            QDir::Name);
+    ASSERT_FALSE(files.empty());
+
+    int comparisonCount = 0;
+    for (const auto& file : files) {
+        const QString filePath = file.absoluteFilePath();
+        if (!SoundSourceProxy::isFileNameSupported(filePath)) {
+            continue;
+        }
+        const auto registrations = SoundSourceProxy::allProviderRegistrationsForUrl(
+                QUrl::fromLocalFile(filePath));
+        for (const auto& registration : registrations) {
+            const auto provider = registration.getProvider();
+            SCOPED_TRACE(filePath.toStdString() + " " + provider->getDisplayName().toStdString());
+            const auto source = openAudioSource(filePath, provider);
+            if (!source) {
+                qInfo() << "First sound filter comparison: unable to open"
+                        << file.fileName() << "provider" << provider->getDisplayName();
+                continue;
+            }
+
+            ++comparisonCount;
+            const auto& signalInfo = source->getSignalInfo();
+            const SINT channelCount = signalInfo.frames2samples(1);
+            ASSERT_GT(channelCount, 0);
+            mixxx::SampleBuffer buffer(signalInfo.frames2samples(kReadFrameCount));
+            struct Comparison {
+                FirstSoundFilterComparison whole;
+                FirstSoundFilterComparison oneFrame;
+                FirstSoundFilterComparison seventeenFrames;
+            };
+            std::vector<Comparison> comparisons;
+            for (const auto& candidate : kFirstSoundFilterCandidates) {
+                comparisons.push_back({FirstSoundFilterComparison(channelCount, candidate.weights),
+                        FirstSoundFilterComparison(channelCount, candidate.weights),
+                        FirstSoundFilterComparison(channelCount, candidate.weights)});
+            }
+            SINT frameIndex = source->frameIndexMin();
+            while (source->frameIndexRange().containsIndex(frameIndex)) {
+                const auto requestedRange = mixxx::IndexRange::forward(frameIndex, kReadFrameCount);
+                const auto readFrames = source->readSampleFrames(
+                        mixxx::WritableSampleFrames(
+                                requestedRange,
+                                mixxx::SampleBuffer::WritableSlice(buffer)));
+                ASSERT_FALSE(readFrames.frameIndexRange().empty());
+                ASSERT_TRUE(readFrames.frameIndexRange().isSubrangeOf(requestedRange));
+                ASSERT_EQ(frameIndex, readFrames.frameIndexRange().start());
+                const SINT sampleCount = signalInfo.frames2samples(readFrames.frameLength());
+                const std::span<const CSAMPLE> samples(buffer.data(), sampleCount);
+                for (auto& comparison : comparisons) {
+                    comparison.whole.process(samples);
+                    for (SINT offset = 0; offset < sampleCount; offset += channelCount) {
+                        comparison.oneFrame.process(samples.subspan(offset, channelCount));
+                    }
+                    const SINT chunkSamples = signalInfo.frames2samples(17);
+                    for (SINT offset = 0; offset < sampleCount; offset += chunkSamples) {
+                        comparison.seventeenFrames.process(samples.subspan(
+                                offset, std::min(chunkSamples, sampleCount - offset)));
+                    }
+                    ASSERT_EQ(comparison.whole.originalSample(), comparison.oneFrame.originalSample());
+                    ASSERT_EQ(comparison.whole.filteredSample(), comparison.oneFrame.filteredSample());
+                    ASSERT_EQ(comparison.whole.originalSample(), comparison.seventeenFrames.originalSample());
+                    ASSERT_EQ(comparison.whole.filteredSample(), comparison.seventeenFrames.filteredSample());
+                }
+                frameIndex += readFrames.frameLength();
+                if (std::all_of(comparisons.begin(), comparisons.end(), [](const auto& comparison) {
+                        return comparison.whole.originalSample() >= 0 && comparison.whole.filteredSample() >= 0;
+                    })) {
+                    break;
+                }
+            }
+
+            for (size_t i = 0; i < comparisons.size(); ++i) {
+                const auto& comparison = comparisons[i].whole;
+                const SINT originalFrame = comparison.originalSample() < 0
+                        ? -1
+                        : source->frameIndexMin() + comparison.originalSample() / channelCount;
+                const SINT filteredFrame = comparison.filteredSample() < 0
+                        ? -1
+                        : source->frameIndexMin() + comparison.filteredSample() / channelCount;
+                const QString delta = originalFrame < 0 || filteredFrame < 0
+                        ? QStringLiteral("unavailable")
+                        : QString::number(filteredFrame - originalFrame);
+                qInfo() << "First sound filter comparison:" << file.fileName()
+                        << "provider" << provider->getDisplayName()
+                        << "weights current-to-oldest" << kFirstSoundFilterCandidates[i].name
+                        << "original frame" << originalFrame
+                        << "filtered frame" << filteredFrame
+                        << "delta frames" << delta;
+            }
+        }
+    }
+    qInfo() << "First sound filter comparison: opened provider/file combinations" << comparisonCount;
+    EXPECT_GT(comparisonCount, 0);
 }
 
 TEST_F(SoundSourceProxyTest, firstSoundTest) {

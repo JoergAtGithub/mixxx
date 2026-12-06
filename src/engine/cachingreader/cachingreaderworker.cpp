@@ -3,6 +3,7 @@
 #include <QAtomicInt>
 #include <QMutexLocker>
 #include <QtDebug>
+#include <algorithm>
 
 #include "analyzer/analyzersilence.h"
 #include "moc_cachingreaderworker.cpp"
@@ -17,8 +18,7 @@ namespace {
 
 mixxx::Logger kLogger("CachingReaderWorker");
 
-// we need the last silence frame and the first sound frame
-constexpr SINT kNumSoundFrameToVerify = 2;
+constexpr SINT kNumSoundFrameToVerify = 3;
 
 } // anonymous namespace
 
@@ -323,8 +323,6 @@ void CachingReaderWorker::verifyFirstSound(const CachingReaderChunk* pChunk,
     if (pChunk->getIndex() == firstSoundIndex) {
         auto sampleBuffer = mixxx::SampleBuffer(
                 kNumSoundFrameToVerify * channelCount);
-        // We read two frames, the last silence frame and the first non-silence frame from
-        // m_firstSoundFrameToVerify. end points to one position after them.
         sampleBuffer.clear(); // we need to clear the buffer, for the case the
                               // very first sample is the first sound.
         SINT end = static_cast<SINT>(m_firstSoundFrameToVerify.toLowerFrameBoundary().value()) + 1;
@@ -333,12 +331,15 @@ void CachingReaderWorker::verifyFirstSound(const CachingReaderChunk* pChunk,
         mixxx::IndexRange bufferedFrameIndexRange =
                 pChunk->readBufferedSampleFrames(
                         sampleBuffer.data(), channelCount, probeFrameIndexRange);
-        VERIFY_OR_DEBUG_ASSERT(bufferedFrameIndexRange.end() == probeFrameIndexRange.end()) {
+        const SINT requiredStart = std::max<SINT>(0, probeFrameIndexRange.start());
+        if (bufferedFrameIndexRange.end() != probeFrameIndexRange.end() ||
+                bufferedFrameIndexRange.start() > requiredStart) {
             qWarning() << "skipping verifyFirstSound()";
+            m_firstSoundFrameToVerify = mixxx::audio::FramePos();
             return;
         }
         if (AnalyzerSilence::verifyFirstSound(sampleBuffer.span(),
-                    mixxx::audio::FramePos(1),
+                    mixxx::audio::FramePos(2),
                     channelCount)) {
             qDebug() << "First sound found at the previously stored position";
         } else {

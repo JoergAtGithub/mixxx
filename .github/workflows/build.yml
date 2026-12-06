@@ -560,6 +560,11 @@ jobs:
           CTEST_PARALLEL_LEVEL: ${{ runner.os == 'Windows' && 1 || 3 }}
           CTEST_OUTPUT_ON_FAILURE: 1
 
+      - name: "Compare first-sound filter"
+        if: ${{ !cancelled() && (steps.ctest.outcome == 'success' || steps.ctest.outcome == 'failure') }}
+        run: ctest --timeout 45 --verbose -R '^SoundSourceProxyTest[.]compareFirstSoundFilterAcrossProviders$'
+        working-directory: build
+
       - name: "[macOS] Compare MP3 decoder output"
         if: ${{ !cancelled() && runner.os == 'macOS' && (steps.ctest.outcome == 'success' || steps.ctest.outcome == 'failure') }}
         run: ctest --timeout 45 --verbose -R '^SoundSourceProxyTest[.]firstSoundTest$'

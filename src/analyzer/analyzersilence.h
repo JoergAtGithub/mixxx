@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "analyzer/analyzer.h"
 #include "preferences/usersettings.h"
 #include "util/span.h"
@@ -53,6 +55,7 @@ class AnalyzerSilence : public Analyzer {
   private:
     UserSettingsPointer m_pConfig;
     mixxx::audio::ChannelCount m_channelCount;
+    std::vector<CSAMPLE> m_previousSamples;
     SINT m_framesProcessed;
     SINT m_signalStart;
     SINT m_signalEnd;
