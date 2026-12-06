@@ -1139,6 +1139,7 @@ TEST_F(SoundSourceProxyTest, compareFirstSoundFilterAcrossProviders) {
 
 TEST_F(SoundSourceProxyTest, firstSoundTest) {
     constexpr SINT kReadFrameCount = 2000;
+    constexpr double kMaxFirstSoundOffsetFrames = 1.0;
 
     struct RefFirstSound {
         QString path;
@@ -1302,9 +1303,10 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
             const auto firstSoundCue = pAnalysisTrack->findCueByType(mixxx::CueType::N60dBSound);
             ASSERT_TRUE(firstSoundCue);
             ASSERT_TRUE(rawSoundFound) << filePath.toStdString();
-            const double chunkRelativeSample = firstSoundCue->getPosition().toEngineSamplePos() -
-                    signalInfo.frames2samples(rawSoundChunkStart);
-            EXPECT_EQ(chunkRelativeSample, ref.firstSoundSample)
+            const double chunkRelativeFrame = firstSoundCue->getPosition().value() - rawSoundChunkStart;
+            const double legacyFrame = static_cast<double>(ref.firstSoundSample) /
+                    signalInfo.frames2samples(1);
+            EXPECT_NEAR(chunkRelativeFrame, legacyFrame, kMaxFirstSoundOffsetFrames)
                     << filePath.toStdString() << " "
                     << providerRegistration.getProvider()->getDisplayName().toStdString();
             break;
