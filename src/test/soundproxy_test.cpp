@@ -1574,7 +1574,7 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
     const bool compareDbRegression = qEnvironmentVariableIsSet("MIXXX_COMPARE_DB_REGRESSION");
     const bool compareFilteredDbRegression = qEnvironmentVariableIsSet("MIXXX_COMPARE_FILTERED_DB_REGRESSION");
     constexpr size_t regressionWindows[] = {3, 4, 5, 6, 7, 8, 16};
-    constexpr double compensations[] = {-0.5, 0.0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5};
+    static constexpr double compensations[] = {-0.5, 0.0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5};
     struct ComparisonTotals {
         int exact = 0;
         int low = 0;
