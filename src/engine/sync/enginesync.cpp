@@ -471,8 +471,9 @@ void EngineSync::notifyScratching(Syncable* pSyncable, bool scratching) {
             auto* engineBuffer = pSyncable->getChannel()->getEngineBuffer();
             DEBUG_ASSERT(engineBuffer);
 
-            const auto playPos = engineBuffer->getVisualPlayPos();
             const auto trackEnd = engineBuffer->getTrackEndPosition().value();
+            // Normalized play position (0..1); getVisualPlayPos() was removed upstream.
+            const auto playPos = engineBuffer->getExactPlayPos().value() / trackEnd;
             const auto trackSampleRate = engineBuffer->getTrackSampleRate();
             const auto bpmValue = pSyncable->getBpm().value();
             const auto abletonBpmValue = m_pAbletonLink->getBpm().value();
@@ -495,8 +496,7 @@ void EngineSync::notifyScratching(Syncable* pSyncable, bool scratching) {
     }
 }
 
-void EngineSync::notifySeek(Syncable* pSyncable, mixxx::audio::FramePos position) {
-    Q_UNUSED(position);
+void EngineSync::notifySeek(Syncable* pSyncable, mixxx::audio::FramePos) {
     if (isLeader(pSyncable->getSyncMode())) {
         // This relies on the bpmcontrol being notified about the seek before
         // the sync control, but that's ok because that's intrinsic to how the

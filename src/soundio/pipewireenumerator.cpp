@@ -13,6 +13,7 @@
 #include <QMetaObject>
 #include <QSharedPointer>
 #include <QStringView>
+#include <chrono>
 #include <ranges>
 #include <string>
 
@@ -741,7 +742,18 @@ void PipewireEnumerator::callback(const spa_io_position* pos) {
         m_pSoundManager->pushInputBuffer(input, framesPerBuffer);
     }
 
-    m_pSoundManager->onDeviceOutputCallback(framesPerBuffer);
+    {
+        // Ableton Link: estimate when the previous output buffer reaches the
+        // DAC as "now + one buffer duration" on the steady (host) clock.
+        const auto bufferDuration = std::chrono::microseconds(
+                sampleRate > 0 ? static_cast<long long>(
+                                         framesPerBuffer * 1000000ULL / sampleRate)
+                               : 0);
+        const auto hostTimeNow = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now().time_since_epoch());
+        m_pSoundManager->onDeviceOutputCallback(
+                static_cast<SINT>(framesPerBuffer), hostTimeNow + bufferDuration);
+    }
 
     for (const auto& [output, ports] : m_outputs) {
         if (!ports.active.load()) {
