@@ -549,6 +549,7 @@ jobs:
           KEY_PREFIX: ${{ matrix.os }}-${{ matrix.compiler_cache_id }}-${{ inputs.branch }}-
 
       - name: "Test"
+        id: ctest
         if: matrix.crosscompile != true
         run: ctest --timeout 45 ${{ matrix.ctest_args }}
         working-directory: build
@@ -558,6 +559,14 @@ jobs:
           # Windows tests fail randomly if run in parallel
           CTEST_PARALLEL_LEVEL: ${{ runner.os == 'Windows' && 1 || 3 }}
           CTEST_OUTPUT_ON_FAILURE: 1
+
+      - name: "[macOS] Compare MP3 decoder output"
+        if: ${{ !cancelled() && runner.os == 'macOS' && (steps.ctest.outcome == 'success' || steps.ctest.outcome == 'failure') }}
+        run: ctest --timeout 45 --verbose -R '^SoundSourceProxyTest[.]firstSoundTest$'
+        working-directory: build
+        env:
+          GTEST_COLOR: 1
+          MIXXX_COREAUDIO_DIAGNOSTICS: '-vbr.mp3'
 
       - name: "[Windows] Sign executables"
         env:

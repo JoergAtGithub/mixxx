@@ -2,6 +2,7 @@
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QtDebug>
+#include <algorithm>
 #include <cctype>
 #include <string>
 #include <vector>
@@ -947,6 +948,35 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
 
                 const SINT firstSoundSample = AnalyzerSilence::findFirstSoundInChunk(samples);
                 if (firstSoundSample < static_cast<SINT>(samples.size())) {
+                    const QByteArray diagnosticsSuffix = qgetenv("MIXXX_COREAUDIO_DIAGNOSTICS");
+                    if (!diagnosticsSuffix.isEmpty() &&
+                            filePath.endsWith(QString::fromUtf8(diagnosticsSuffix))) {
+                        const auto& signalInfo = pContReadSource->getSignalInfo();
+                        qInfo() << "First sound PCM diagnostics:" << filePath
+                                << "provider" << providerRegistration.getProvider()->getDisplayName()
+                                << "chunk start frame" << contSampleFrames.frameIndexRange().start()
+                                << "first sound sample" << firstSoundSample
+                                << "channels" << signalInfo.frames2samples(1);
+                        constexpr SINT kWindowStarts[] = {1088, 1408};
+                        constexpr SINT kWindowFrameCount = 160;
+                        constexpr SINT kFramesPerLine = 16;
+                        for (const SINT windowStart : kWindowStarts) {
+                            const SINT windowEnd = std::min(
+                                    windowStart + kWindowFrameCount,
+                                    contSampleFrames.frameLength());
+                            for (SINT lineStart = windowStart; lineStart < windowEnd;
+                                    lineStart += kFramesPerLine) {
+                                QStringList values;
+                                const SINT lineEnd = std::min(lineStart + kFramesPerLine, windowEnd);
+                                for (SINT frame = lineStart; frame < lineEnd; ++frame) {
+                                    values.append(QString::number(
+                                            samples[signalInfo.frames2samples(frame)], 'g', 9));
+                                }
+                                qInfo().noquote() << "First sound PCM channel 0, chunk-relative frame"
+                                                  << lineStart << ":" << values.join(QStringLiteral(","));
+                            }
+                        }
+                    }
                     EXPECT_EQ(firstSoundSample, ref.firstSoundSample)
                             << filePath.toStdString() << " "
                             << providerRegistration.getProvider()
