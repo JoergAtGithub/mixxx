@@ -573,6 +573,14 @@ jobs:
           GTEST_COLOR: 1
           MIXXX_COREAUDIO_DIAGNOSTICS: ${{ runner.os == 'macOS' && '-vbr.mp3' || '' }}
 
+      - name: "[macOS] Compare filtered dB regression"
+        if: ${{ !cancelled() && runner.os == 'macOS' && (steps.ctest.outcome == 'success' || steps.ctest.outcome == 'failure') }}
+        run: ctest --timeout 45 --verbose -R '^SoundSourceProxyTest[.]firstSoundTest$'
+        working-directory: build
+        env:
+          GTEST_COLOR: 1
+          MIXXX_COMPARE_FILTERED_DB_REGRESSION: 1
+
       - name: "[Windows] Sign executables"
         env:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}

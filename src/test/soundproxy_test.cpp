@@ -165,6 +165,23 @@ const std::vector<FirstSoundFilterCandidate> kMagnitudeFilterCandidates{
         {"dB:10/20/30/40 floor -120", {0.1f, 0.2f, 0.3f, 0.4f}, true},
 };
 
+struct TwoFrameMagnitudeWeights {
+    const char* name;
+    CSAMPLE current;
+    CSAMPLE previous;
+};
+
+constexpr TwoFrameMagnitudeWeights kRegressionFilterWeights[]{
+        {"1/8,7/8", 1.f / 8, 7.f / 8},
+        {"1/4,3/4", 1.f / 4, 3.f / 4},
+        {"1/3,2/3", 1.f / 3, 2.f / 3},
+        {"1/2,1/2", 1.f / 2, 1.f / 2},
+        {"2/3,1/3", 2.f / 3, 1.f / 3},
+        {"3/4,1/4", 3.f / 4, 1.f / 4},
+        {"7/8,1/8", 7.f / 8, 1.f / 8},
+        {"9/10,1/10", 0.9f, 0.1f},
+};
+
 class MagnitudeFilterComparison {
   public:
     MagnitudeFilterComparison(SINT channelCount, const std::vector<CSAMPLE>& weights,
@@ -230,6 +247,106 @@ class MagnitudeFilterComparison {
     double m_crossing = -1.0;
 };
 
+class DbRegressionComparison {
+  public:
+    enum class Status { Pending, Valid, InsufficientHistory, NonpositiveSlope };
+
+    DbRegressionComparison(SINT channelCount, size_t window,
+            CSAMPLE currentWeight = 1.0f, CSAMPLE previousWeight = 0.0f)
+            : m_channelCount(channelCount),
+              m_window(window),
+              m_history(channelCount),
+              m_currentWeight(currentWeight),
+              m_previousWeight(previousWeight),
+              m_previousMagnitude(channelCount, 0.0f) {
+    }
+
+    void process(std::span<const CSAMPLE> samples) {
+        if (m_status != Status::Pending) {
+            return;
+        }
+        for (size_t sampleIdx = 0; sampleIdx < samples.size(); sampleIdx += m_channelCount) {
+            const SINT frame = m_framesProcessed + static_cast<SINT>(sampleIdx / m_channelCount);
+            bool found = false;
+            bool invalid = false;
+            double earliest = 0.0;
+            for (SINT channel = 0; channel < m_channelCount; ++channel) {
+                const CSAMPLE magnitude = std::abs(samples[sampleIdx + channel]);
+                const CSAMPLE input = m_currentWeight * magnitude +
+                        m_previousWeight * m_previousMagnitude[channel];
+                m_previousMagnitude[channel] = magnitude;
+                const CSAMPLE value = 20.0f * std::log10(
+                        std::max(0.000001f, input));
+                auto& history = m_history[channel];
+                history.push_back(value);
+                if (history.size() > m_window) {
+                    history.erase(history.begin());
+                }
+                if (value < -60.0f) {
+                    continue;
+                }
+                found = true;
+                if (history.size() < m_window) {
+                    m_status = Status::InsufficientHistory;
+                    invalid = true;
+                    continue;
+                }
+                double mean = 0.0;
+                for (const double point : history) {
+                    mean += point;
+                }
+                mean /= m_window;
+                const double midpoint = (m_window - 1) / 2.0;
+                double numerator = 0.0;
+                double denominator = 0.0;
+                for (size_t i = 0; i < m_window; ++i) {
+                    const double x = static_cast<double>(i) - midpoint;
+                    numerator += x * (history[i] - mean);
+                    denominator += x * x;
+                }
+                const double slope = numerator / denominator;
+                if (slope <= 0.0) {
+                    m_status = Status::NonpositiveSlope;
+                    invalid = true;
+                    continue;
+                }
+                const double crossing = frame - static_cast<double>(m_window - 1) +
+                        midpoint + (-60.0 - mean) / slope;
+                if (m_status != Status::Valid || crossing < earliest) {
+                    earliest = crossing;
+                }
+                if (!invalid) {
+                    m_status = Status::Valid;
+                }
+            }
+            if (found) {
+                m_rawFrame = frame;
+                if (!invalid) {
+                    m_crossing = earliest;
+                }
+                return;
+            }
+        }
+        m_framesProcessed += static_cast<SINT>(samples.size() / m_channelCount);
+    }
+
+    Status status() const { return m_status; }
+    SINT rawFrame() const { return m_rawFrame; }
+    double crossing() const { return m_crossing; }
+
+  private:
+    SINT m_channelCount;
+    size_t m_window;
+    std::vector<std::vector<CSAMPLE>> m_history;
+    CSAMPLE m_currentWeight;
+    CSAMPLE m_previousWeight;
+    std::vector<CSAMPLE> m_previousMagnitude;
+    SINT m_framesProcessed = 0;
+    SINT m_rawFrame = -1;
+    double m_crossing = 0.0;
+    Status m_status = Status::Pending;
+};
+
 std::vector<std::string> supportedFileNameSuffixes() {
     const std::vector<std::string> availableFileNameSuffixes = {
             ".aiff",
@@ -281,6 +398,128 @@ std::vector<std::string> supportedFileNameSuffixes() {
 }
 
 } // anonymous namespace
+
+TEST(DbRegressionComparisonTest, FitsStraightLineAcrossChunksAndChannels) {
+    DbRegressionComparison whole(2, 3);
+    DbRegressionComparison split(2, 3);
+    const std::vector<CSAMPLE> samples{
+            0.00001f, 0.000001f, 0.0001f, 0.0001f, 0.001f, 0.01f};
+    whole.process(samples);
+    split.process(std::span<const CSAMPLE>(samples).first(4));
+    split.process(std::span<const CSAMPLE>(samples).subspan(4));
+    ASSERT_EQ(DbRegressionComparison::Status::Valid, whole.status());
+    EXPECT_EQ(whole.status(), split.status());
+    EXPECT_EQ(2, whole.rawFrame());
+    EXPECT_DOUBLE_EQ(whole.crossing(), split.crossing());
+    EXPECT_NEAR(1.5, whole.crossing(), 1e-6);
+}
+
+TEST(DbRegressionComparisonTest, ReportsInsufficientHistoryAtStart) {
+    DbRegressionComparison comparison(1, 3);
+    const std::vector<CSAMPLE> samples{0.01f};
+    comparison.process(samples);
+    EXPECT_EQ(DbRegressionComparison::Status::InsufficientHistory, comparison.status());
+    EXPECT_EQ(0, comparison.rawFrame());
+}
+
+TEST(DbRegressionComparisonTest, ReportsNonpositiveSlope) {
+    DbRegressionComparison comparison(1, 4);
+    const std::vector<CSAMPLE> samples{0.00089125094f, 0.00089125094f, 0.0f, 0.00112201845f};
+    comparison.process(samples);
+    EXPECT_EQ(DbRegressionComparison::Status::NonpositiveSlope, comparison.status());
+    EXPECT_EQ(3, comparison.rawFrame());
+}
+
+TEST(DbRegressionComparisonTest, SilenceRemainsPending) {
+    DbRegressionComparison comparison(1, 3);
+    const std::vector<CSAMPLE> samples{0.0f, 0.0000001f, -0.000001f};
+    comparison.process(samples);
+    EXPECT_EQ(DbRegressionComparison::Status::Pending, comparison.status());
+}
+
+TEST(DbRegressionComparisonTest, ExtrapolationIsNotClamped) {
+    DbRegressionComparison comparison(1, 8);
+    const std::vector<CSAMPLE> samples{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.01f};
+    comparison.process(samples);
+    ASSERT_EQ(DbRegressionComparison::Status::Valid, comparison.status());
+    EXPECT_GT(comparison.crossing(), comparison.rawFrame());
+}
+
+TEST(DbRegressionComparisonTest, FitsFourFilteredDbValuesAcrossChunksAndChannels) {
+    DbRegressionComparison whole(2, 4, 0.5f, 0.5f);
+    DbRegressionComparison split(2, 4, 0.5f, 0.5f);
+    std::vector<CSAMPLE> samples;
+    CSAMPLE previous = 0.0f;
+    for (const double db : {-72.0, -68.0, -64.0, -58.0}) {
+        const CSAMPLE magnitude = 2.0f * static_cast<CSAMPLE>(std::pow(10.0, db / 20.0)) - previous;
+        samples.push_back(magnitude);
+        samples.push_back(0.0f);
+        previous = magnitude;
+    }
+    whole.process(samples);
+    split.process(std::span<const CSAMPLE>(samples).first(4));
+    split.process(std::span<const CSAMPLE>(samples).subspan(4));
+    ASSERT_EQ(DbRegressionComparison::Status::Valid, whole.status());
+    EXPECT_EQ(3, whole.rawFrame());
+    EXPECT_EQ(whole.status(), split.status());
+    EXPECT_EQ(whole.rawFrame(), split.rawFrame());
+    EXPECT_DOUBLE_EQ(whole.crossing(), split.crossing());
+    EXPECT_NEAR(1.5 + 5.5 / 4.6, whole.crossing(), 1e-5);
+}
+
+TEST(DbRegressionComparisonTest, FilteredTriggerRejectsRawTransient) {
+    DbRegressionComparison comparison(1, 4, 0.5f, 0.5f);
+    const std::vector<CSAMPLE> samples{0.00099f, 0.001005f, 0.00099f, 0.0011f};
+    comparison.process(samples);
+    EXPECT_EQ(DbRegressionComparison::Status::Valid, comparison.status());
+    EXPECT_EQ(3, comparison.rawFrame());
+}
+
+TEST(DbRegressionComparisonTest, WeightedFilterUsesCurrentAndPreviousMagnitudes) {
+    const std::vector<CSAMPLE> samples{0.0001f, 0.0002f, 0.0004f, -0.0012f, 0.0012f};
+    DbRegressionComparison currentHeavy(1, 4, 0.75f, 0.25f);
+    DbRegressionComparison previousHeavy(1, 4, 0.25f, 0.75f);
+    currentHeavy.process(samples);
+    previousHeavy.process(samples);
+    ASSERT_EQ(DbRegressionComparison::Status::Valid, currentHeavy.status());
+    ASSERT_EQ(DbRegressionComparison::Status::Valid, previousHeavy.status());
+    EXPECT_EQ(3, currentHeavy.rawFrame());
+    EXPECT_EQ(4, previousHeavy.rawFrame());
+}
+
+TEST(DbRegressionComparisonTest, AllWeightedFiltersAreChunkInvariant) {
+    const std::vector<CSAMPLE> samples{0.0001f, 0.0f, 0.0002f, 0.0f,
+            0.0004f, 0.0f, -0.0012f, 0.0f, 0.0012f, 0.0f};
+    for (const auto& weights : kRegressionFilterWeights) {
+        SCOPED_TRACE(weights.name);
+        DbRegressionComparison whole(2, 4, weights.current, weights.previous);
+        DbRegressionComparison split(2, 4, weights.current, weights.previous);
+        whole.process(samples);
+        for (size_t i = 0; i < samples.size(); i += 2) {
+            split.process(std::span<const CSAMPLE>(samples).subspan(i, 2));
+        }
+        ASSERT_EQ(DbRegressionComparison::Status::Valid, whole.status());
+        EXPECT_EQ(whole.status(), split.status());
+        EXPECT_EQ(whole.rawFrame(), split.rawFrame());
+        EXPECT_DOUBLE_EQ(whole.crossing(), split.crossing());
+    }
+}
+
+TEST(DbRegressionComparisonTest, FilteredTriggerReportsInsufficientHistory) {
+    DbRegressionComparison comparison(1, 4, 0.5f, 0.5f);
+    const std::vector<CSAMPLE> samples{0.003f};
+    comparison.process(samples);
+    EXPECT_EQ(DbRegressionComparison::Status::InsufficientHistory, comparison.status());
+    EXPECT_EQ(0, comparison.rawFrame());
+}
+
+TEST(DbRegressionComparisonTest, FilteredTriggerReportsNonpositiveSlope) {
+    DbRegressionComparison comparison(1, 4, 0.5f, 0.5f);
+    const std::vector<CSAMPLE> samples{0.0018f, 0.0f, 0.0f, 0.0022f};
+    comparison.process(samples);
+    EXPECT_EQ(DbRegressionComparison::Status::NonpositiveSlope, comparison.status());
+    EXPECT_EQ(3, comparison.rawFrame());
+}
 
 TEST(DbFilterComparisonTest, SilenceAndFlooredSamplesDoNotCross) {
     MagnitudeFilterComparison comparison(1, {0.5f, 0.5f}, true);
@@ -1332,15 +1571,29 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
     int tooHigh = 0;
     int skipped = 0;
     const bool compareMagnitudeFilters = qEnvironmentVariableIsSet("MIXXX_COMPARE_MAGNITUDE_FILTERS");
+    const bool compareDbRegression = qEnvironmentVariableIsSet("MIXXX_COMPARE_DB_REGRESSION");
+    const bool compareFilteredDbRegression = qEnvironmentVariableIsSet("MIXXX_COMPARE_FILTERED_DB_REGRESSION");
+    constexpr size_t regressionWindows[] = {3, 4, 5, 6, 7, 8, 16};
     constexpr double compensations[] = {-0.5, 0.0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5};
     struct ComparisonTotals {
         int exact = 0;
         int low = 0;
         int high = 0;
         int missing = 0;
+        int outsideOneFrame = 0;
         double maxAbsDelta = 0.0;
     };
     std::vector<ComparisonTotals> totals(kMagnitudeFilterCandidates.size() * std::size(compensations));
+    struct RegressionTotals {
+        int insufficient = 0;
+        int nonpositive = 0;
+        int outsideInterval = 0;
+        int missing = 0;
+        ComparisonTotals positions[std::size(compensations)];
+    };
+    RegressionTotals regressionTotals[std::size(regressionWindows)];
+    RegressionTotals filteredRegressionTotals[std::size(kRegressionFilterWeights)];
+    ComparisonTotals filteredDiscreteTotals[std::size(kRegressionFilterWeights)];
     QStringList values;
     for (const auto& ref : refs) {
         QString filePath = getTestDir().filePath(
@@ -1370,6 +1623,22 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
             const SINT channelCount = signalInfo.frames2samples(1);
             std::vector<MagnitudeFilterComparison> magnitudeComparisons;
             std::vector<MagnitudeFilterComparison> singleFrameComparisons;
+            std::vector<DbRegressionComparison> regressions;
+            std::vector<DbRegressionComparison> singleFrameRegressions;
+            std::vector<DbRegressionComparison> filteredRegressions;
+            std::vector<DbRegressionComparison> singleFrameFilteredRegressions;
+            if (compareFilteredDbRegression) {
+                for (const auto& weights : kRegressionFilterWeights) {
+                    filteredRegressions.emplace_back(channelCount, 4, weights.current, weights.previous);
+                    singleFrameFilteredRegressions.emplace_back(channelCount, 4, weights.current, weights.previous);
+                }
+            }
+            if (compareDbRegression) {
+                for (const auto window : regressionWindows) {
+                    regressions.emplace_back(channelCount, window);
+                    singleFrameRegressions.emplace_back(channelCount, window);
+                }
+            }
             if (compareMagnitudeFilters) {
                 for (const auto& candidate : kMagnitudeFilterCandidates) {
                     magnitudeComparisons.emplace_back(channelCount, candidate.weights, candidate.decibels);
@@ -1406,6 +1675,34 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
                 auto samples = std::span<const CSAMPLE>(&contReadData[0], sampleCount);
 
                 ASSERT_TRUE(analyzer.processSamples(samples.data(), sampleCount));
+                if (compareFilteredDbRegression) {
+                    for (size_t i = 0; i < filteredRegressions.size(); ++i) {
+                        auto& regression = filteredRegressions[i];
+                        auto& singleFrame = singleFrameFilteredRegressions[i];
+                        regression.process(samples);
+                        for (SINT offset = 0; offset < sampleCount &&
+                                        singleFrame.status() == DbRegressionComparison::Status::Pending;
+                                offset += channelCount) {
+                            singleFrame.process(samples.subspan(offset, channelCount));
+                        }
+                        ASSERT_EQ(regression.status(), singleFrame.status());
+                        ASSERT_EQ(regression.rawFrame(), singleFrame.rawFrame());
+                        ASSERT_EQ(regression.crossing(), singleFrame.crossing());
+                    }
+                }
+                if (compareDbRegression) {
+                    for (size_t i = 0; i < regressions.size(); ++i) {
+                        regressions[i].process(samples);
+                        for (SINT offset = 0; offset < sampleCount &&
+                                        singleFrameRegressions[i].status() == DbRegressionComparison::Status::Pending;
+                                offset += channelCount) {
+                            singleFrameRegressions[i].process(samples.subspan(offset, channelCount));
+                        }
+                        ASSERT_EQ(regressions[i].status(), singleFrameRegressions[i].status());
+                        ASSERT_EQ(regressions[i].rawFrame(), singleFrameRegressions[i].rawFrame());
+                        ASSERT_EQ(regressions[i].crossing(), singleFrameRegressions[i].crossing());
+                    }
+                }
                 if (compareMagnitudeFilters) {
                     for (size_t i = 0; i < magnitudeComparisons.size(); ++i) {
                         magnitudeComparisons[i].process(samples);
@@ -1462,6 +1759,119 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
             const double legacyFrame = static_cast<double>(ref.firstSoundSample) /
                     signalInfo.frames2samples(1);
             const double deltaFrames = chunkRelativeFrame - legacyFrame;
+            if (compareFilteredDbRegression) {
+                for (size_t i = 0; i < filteredRegressions.size(); ++i) {
+                    const auto& filteredRegression = filteredRegressions[i];
+                    auto& regressionTotal = filteredRegressionTotals[i];
+                    auto& discreteTotal = filteredDiscreteTotals[i];
+                    const auto* weightName = kRegressionFilterWeights[i].name;
+                    const auto status = filteredRegression.status();
+                    if (status == DbRegressionComparison::Status::Pending) {
+                        ++regressionTotal.missing;
+                        ++discreteTotal.missing;
+                    } else {
+                        const double discreteDelta = filteredRegression.rawFrame() - rawSoundChunkStart - legacyFrame;
+                        discreteTotal.maxAbsDelta = std::max(discreteTotal.maxAbsDelta, std::abs(discreteDelta));
+                        discreteTotal.outsideOneFrame += std::abs(discreteDelta) > 1.0;
+                        if (discreteDelta == 0.0) {
+                            ++discreteTotal.exact;
+                        } else if (discreteDelta < 0.0) {
+                            ++discreteTotal.low;
+                        } else {
+                            ++discreteTotal.high;
+                        }
+                        if (status == DbRegressionComparison::Status::InsufficientHistory) {
+                            ++regressionTotal.insufficient;
+                            qInfo() << "Filtered dB regression invalid fixture:" << ref.path
+                                    << "weights" << weightName << "insufficient history"
+                                    << "filtered frame" << filteredRegression.rawFrame();
+                        } else if (status == DbRegressionComparison::Status::NonpositiveSlope) {
+                            ++regressionTotal.nonpositive;
+                            qInfo() << "Filtered dB regression invalid fixture:" << ref.path
+                                    << "weights" << weightName << "nonpositive slope"
+                                    << "filtered frame" << filteredRegression.rawFrame();
+                        } else {
+                            const double crossing = filteredRegression.crossing();
+                            const bool outside = crossing < filteredRegression.rawFrame() - 1.0 ||
+                                    crossing > filteredRegression.rawFrame();
+                            regressionTotal.outsideInterval += outside;
+                            qInfo() << "Filtered dB regression fixture:" << ref.path
+                                    << "provider" << providerRegistration.getProvider()->getDisplayName()
+                                    << "weights" << weightName
+                                    << "filtered frame" << filteredRegression.rawFrame()
+                                    << "crossing" << crossing << "outside filtered interval" << outside
+                                    << "reference" << legacyFrame << "discrete delta" << discreteDelta;
+                            for (size_t j = 0; j < std::size(compensations); ++j) {
+                                auto& result = regressionTotal.positions[j];
+                                const double position = std::max(0.0, std::round(crossing - compensations[j]));
+                                const double delta = position - rawSoundChunkStart - legacyFrame;
+                                result.maxAbsDelta = std::max(result.maxAbsDelta, std::abs(delta));
+                                result.outsideOneFrame += std::abs(delta) > 1.0;
+                                if (delta == 0.0) {
+                                    ++result.exact;
+                                } else if (delta < 0.0) {
+                                    ++result.low;
+                                } else {
+                                    ++result.high;
+                                }
+                                qInfo() << "Filtered dB regression position:" << ref.path
+                                        << "weights" << weightName
+                                        << "compensation" << compensations[j]
+                                        << "cue" << position - rawSoundChunkStart << "delta" << delta;
+                            }
+                        }
+                    }
+                }
+            }
+            if (compareDbRegression) {
+                for (size_t i = 0; i < regressions.size(); ++i) {
+                    const auto& regression = regressions[i];
+                    auto& total = regressionTotals[i];
+                    if (regression.status() == DbRegressionComparison::Status::Pending) {
+                        ++total.missing;
+                    } else if (regression.status() == DbRegressionComparison::Status::InsufficientHistory) {
+                        ++total.insufficient;
+                        qInfo() << "dB regression invalid fixture:" << ref.path
+                                << "window" << regressionWindows[i] << "insufficient history"
+                                << "raw frame" << regression.rawFrame();
+                    } else if (regression.status() == DbRegressionComparison::Status::NonpositiveSlope) {
+                        ++total.nonpositive;
+                        qInfo() << "dB regression invalid fixture:" << ref.path
+                                << "window" << regressionWindows[i] << "nonpositive slope"
+                                << "raw frame" << regression.rawFrame();
+                    } else {
+                        const double crossing = regression.crossing();
+                        const bool outside = crossing < regression.rawFrame() - 1.0 ||
+                                crossing > regression.rawFrame();
+                        total.outsideInterval += outside;
+                        qInfo() << "dB regression fixture:" << ref.path
+                                << "provider" << providerRegistration.getProvider()->getDisplayName()
+                                << "window" << regressionWindows[i]
+                                << "raw frame" << regression.rawFrame()
+                                << "crossing" << crossing
+                                << "outside raw interval" << outside
+                                << "reference" << legacyFrame;
+                        for (size_t j = 0; j < std::size(compensations); ++j) {
+                            auto& result = total.positions[j];
+                            const double position = std::max(0.0, std::round(crossing - compensations[j]));
+                            const double delta = position - rawSoundChunkStart - legacyFrame;
+                            result.maxAbsDelta = std::max(result.maxAbsDelta, std::abs(delta));
+                            if (delta == 0.0) {
+                                ++result.exact;
+                            } else if (delta < 0.0) {
+                                ++result.low;
+                            } else {
+                                ++result.high;
+                            }
+                            qInfo() << "dB regression position:" << ref.path
+                                    << "window" << regressionWindows[i]
+                                    << "compensation" << compensations[j]
+                                    << "cue" << position - rawSoundChunkStart
+                                    << "delta" << delta;
+                        }
+                    }
+                }
+            }
             if (compareMagnitudeFilters) {
                 constexpr size_t kRawDbCandidateIndex = 13;
                 ASSERT_GE(magnitudeComparisons[kRawDbCandidateIndex].crossing(), 0.0);
@@ -1532,6 +1942,45 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
             << "too low" << tooLow
             << "too high" << tooHigh
             << "skipped" << skipped;
+    if (compareFilteredDbRegression) {
+        for (size_t i = 0; i < std::size(kRegressionFilterWeights); ++i) {
+            const auto& discrete = filteredDiscreteTotals[i];
+            const auto& total = filteredRegressionTotals[i];
+            qInfo() << "Filtered discrete summary:" << "weights current-to-previous" << kRegressionFilterWeights[i].name
+                    << "exact" << discrete.exact << "low" << discrete.low
+                    << "high" << discrete.high << "missing" << discrete.missing
+                    << "outside one frame" << discrete.outsideOneFrame
+                    << "skipped" << skipped << "max absolute delta" << discrete.maxAbsDelta;
+            for (size_t j = 0; j < std::size(compensations); ++j) {
+                const auto& result = total.positions[j];
+                qInfo() << "Filtered dB regression summary:" << "weights current-to-previous" << kRegressionFilterWeights[i].name
+                        << "window" << 4 << "compensation" << compensations[j]
+                        << "exact" << result.exact << "low" << result.low << "high" << result.high
+                        << "outside interval" << total.outsideInterval
+                        << "insufficient history" << total.insufficient
+                        << "nonpositive slope" << total.nonpositive
+                        << "missing" << total.missing << "skipped" << skipped
+                        << "outside one frame" << result.outsideOneFrame
+                        << "max absolute delta" << result.maxAbsDelta;
+            }
+        }
+    }
+    if (compareDbRegression) {
+        for (size_t i = 0; i < std::size(regressionWindows); ++i) {
+            const auto& total = regressionTotals[i];
+            for (size_t j = 0; j < std::size(compensations); ++j) {
+                const auto& result = total.positions[j];
+                qInfo() << "dB regression summary:" << "window" << regressionWindows[i]
+                        << "compensation" << compensations[j]
+                        << "exact" << result.exact << "low" << result.low << "high" << result.high
+                        << "outside interval" << total.outsideInterval
+                        << "insufficient history" << total.insufficient
+                        << "nonpositive slope" << total.nonpositive
+                        << "missing" << total.missing << "skipped" << skipped
+                        << "max absolute delta" << result.maxAbsDelta;
+            }
+        }
+    }
     if (compareMagnitudeFilters) {
         for (size_t i = 0; i < kMagnitudeFilterCandidates.size(); ++i) {
             for (size_t j = 0; j < std::size(compensations); ++j) {
