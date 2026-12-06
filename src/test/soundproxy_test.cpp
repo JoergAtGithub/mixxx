@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "analyzer/analyzersilence.h"
+#include "analyzer/analyzertrack.h"
 #include "sources/audiosourcestereoproxy.h"
 #include "sources/soundsourceproxy.h"
 #include "test/mixxxtest.h"
@@ -1205,6 +1206,7 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
             {QStringLiteral("cover-test-øé~ł€˚.wav"), 1166},
             {QStringLiteral("cover-test-øé~ł€˚.wv"), 1166}};
 
+    QStringList values;
     for (const auto& ref : refs) {
         QString filePath = getTestDir().filePath(
                 QStringLiteral("id3-test-data/") +
@@ -1228,6 +1230,15 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
             mixxx::SampleBuffer contReadData(
                     pContReadSource->getSignalInfo().frames2samples(kReadFrameCount));
 
+            const auto& signalInfo = pContReadSource->getSignalInfo();
+            const auto pAnalysisTrack = Track::newTemporary();
+            AnalyzerSilence analyzer(config());
+            ASSERT_TRUE(analyzer.initialize(AnalyzerTrack(pAnalysisTrack),
+                    signalInfo.getSampleRate(),
+                    signalInfo.getChannelCount(),
+                    pContReadSource->frameLength()));
+            bool rawSoundFound = false;
+            SINT rawSoundChunkStart = 0;
             SINT contFrameIndex = pContReadSource->frameIndexMin();
             while (pContReadSource->frameIndexRange().containsIndex(contFrameIndex)) {
                 const auto readFrameIndexRange =
@@ -1249,8 +1260,12 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
 
                 auto samples = std::span<const CSAMPLE>(&contReadData[0], sampleCount);
 
+                ASSERT_TRUE(analyzer.processSamples(samples.data(), sampleCount));
                 const SINT firstSoundSample = AnalyzerSilence::findFirstSoundInChunk(samples);
-                if (firstSoundSample < static_cast<SINT>(samples.size())) {
+                if (!rawSoundFound && firstSoundSample < static_cast<SINT>(samples.size())) {
+                    rawSoundFound = true;
+                    rawSoundChunkStart = contSampleFrames.frameIndexRange().start() -
+                            pContReadSource->frameIndexMin();
                     const QByteArray diagnosticsSuffix = qgetenv("MIXXX_COREAUDIO_DIAGNOSTICS");
                     if (!diagnosticsSuffix.isEmpty() &&
                             filePath.endsWith(QString::fromUtf8(diagnosticsSuffix))) {
@@ -1269,7 +1284,7 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
                                     contSampleFrames.frameLength());
                             for (SINT lineStart = windowStart; lineStart < windowEnd;
                                     lineStart += kFramesPerLine) {
-                                QStringList values;
+                                values.clear();
                                 const SINT lineEnd = std::min(lineStart + kFramesPerLine, windowEnd);
                                 for (SINT frame = lineStart; frame < lineEnd; ++frame) {
                                     values.append(QString::number(
@@ -1280,14 +1295,18 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
                             }
                         }
                     }
-                    EXPECT_EQ(firstSoundSample, ref.firstSoundSample)
-                            << filePath.toStdString() << " "
-                            << providerRegistration.getProvider()
-                                       ->getDisplayName()
-                                       .toStdString();
-                    break;
                 }
             }
+            analyzer.storeResults(pAnalysisTrack);
+            analyzer.cleanup();
+            const auto firstSoundCue = pAnalysisTrack->findCueByType(mixxx::CueType::N60dBSound);
+            ASSERT_TRUE(firstSoundCue);
+            ASSERT_TRUE(rawSoundFound) << filePath.toStdString();
+            const double chunkRelativeSample = firstSoundCue->getPosition().toEngineSamplePos() -
+                    signalInfo.frames2samples(rawSoundChunkStart);
+            EXPECT_EQ(chunkRelativeSample, ref.firstSoundSample)
+                    << filePath.toStdString() << " "
+                    << providerRegistration.getProvider()->getDisplayName().toStdString();
             break;
         }
     }
