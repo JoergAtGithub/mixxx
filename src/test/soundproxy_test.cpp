@@ -585,6 +585,25 @@ TEST(DbRegressionComparisonTest, FilteredTriggerReportsNonpositiveSlope) {
     EXPECT_EQ(3, comparison.rawFrame());
 }
 
+TEST(DbRegressionComparisonTest, ProductionFallbackInputsExerciseBothInvalidFits) {
+    DbRegressionComparison outside(1, 4, 1.f / 3, 2.f / 3);
+    const std::vector<CSAMPLE> outsideSamples{0.00049816f, 0.00104572f,
+            0.00044894f, 0.00078194f, 0.00126604f, 0.00014137f,
+            0.00008625f, 0.00032042f, 0.00306065f};
+    outside.process(outsideSamples);
+    ASSERT_EQ(DbRegressionComparison::Status::Valid, outside.status());
+    EXPECT_EQ(8, outside.rawFrame());
+    EXPECT_GT(outside.crossing(), outside.rawFrame());
+
+    DbRegressionComparison nonpositive(1, 4, 1.f / 3, 2.f / 3);
+    const std::vector<CSAMPLE> nonpositiveSamples{0.00018722f, 0.00095139f,
+            0.00060596f, 0.00099160f, 0.00076260f, 0.00066024f,
+            0.00132676f, 0.00021656f, 0.00058433f, 0.00223010f};
+    nonpositive.process(nonpositiveSamples);
+    EXPECT_EQ(DbRegressionComparison::Status::NonpositiveSlope, nonpositive.status());
+    EXPECT_EQ(9, nonpositive.rawFrame());
+}
+
 TEST(DbFilterComparisonTest, SilenceAndFlooredSamplesDoNotCross) {
     MagnitudeFilterComparison comparison(1, {0.5f, 0.5f}, true);
     const std::vector<CSAMPLE> samples{0.0f, 0.0000001f, -0.000001f, 0.0f};
@@ -1858,6 +1877,12 @@ TEST_F(SoundSourceProxyTest, firstSoundTest) {
                             const double crossing = filteredRegression.crossing();
                             const bool outside = crossing < filteredRegression.rawFrame() - 1.0 ||
                                     crossing > filteredRegression.rawFrame();
+                            if (kRegressionFilterWeights[i].current == 1.f / 3 && !outside) {
+                                const double expected = filteredRegression.rawFrame() == 0 ? 0.0 :
+                                        std::max(0.0, std::round(crossing - 0.25));
+                                EXPECT_DOUBLE_EQ(expected, firstSoundCue->getPosition().value())
+                                        << ref.path.toStdString();
+                            }
                             regressionTotal.outsideInterval += outside;
                             qInfo() << "Filtered dB regression fixture:" << ref.path
                                     << "provider" << providerRegistration.getProvider()->getDisplayName()

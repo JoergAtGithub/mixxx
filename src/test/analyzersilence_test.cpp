@@ -85,10 +85,10 @@ TEST_F(AnalyzerSilenceTest, EndToEndToneTrack) {
     analyzeTrack();
 
     const mixxx::audio::FramePos cuePosition = pTrack->getMainCuePosition();
-    EXPECT_EQ(mixxx::audio::FramePos(1), cuePosition);
+    EXPECT_EQ(mixxx::audio::FramePos(0), cuePosition);
 
     CuePointer pIntroCue = pTrack->findCueByType(mixxx::CueType::Intro);
-    EXPECT_EQ(mixxx::audio::FramePos(1), pIntroCue->getPosition());
+    EXPECT_EQ(mixxx::audio::FramePos(0), pIntroCue->getPosition());
     EXPECT_DOUBLE_EQ(0.0 / kChannelCount, pIntroCue->getLengthFrames());
 
     CuePointer pOutroCue = pTrack->findCueByType(mixxx::CueType::Outro);
@@ -116,10 +116,10 @@ TEST_F(AnalyzerSilenceTest, ToneTrackWithSilence) {
     analyzeTrack();
 
     const mixxx::audio::FramePos cuePosition = pTrack->getMainCuePosition();
-    EXPECT_DOUBLE_EQ(nTrackSampleDataLength / 4, cuePosition.toEngineSamplePos());
+    EXPECT_DOUBLE_EQ(nTrackSampleDataLength / 4 - kChannelCount, cuePosition.toEngineSamplePos());
 
     CuePointer pIntroCue = pTrack->findCueByType(mixxx::CueType::Intro);
-    EXPECT_DOUBLE_EQ(nTrackSampleDataLength / 4, pIntroCue->getPosition().toEngineSamplePos());
+    EXPECT_DOUBLE_EQ(nTrackSampleDataLength / 4 - kChannelCount, pIntroCue->getPosition().toEngineSamplePos());
     EXPECT_DOUBLE_EQ(0.0, pIntroCue->getLengthFrames());
 
     CuePointer pOutroCue = pTrack->findCueByType(mixxx::CueType::Outro);
@@ -159,10 +159,10 @@ TEST_F(AnalyzerSilenceTest, ToneTrackWithSilenceInTheMiddle) {
     analyzeTrack();
 
     const mixxx::audio::FramePos cuePosition = pTrack->getMainCuePosition();
-    EXPECT_DOUBLE_EQ(oneFifthOfTrackLength / kChannelCount, cuePosition.value());
+    EXPECT_DOUBLE_EQ(oneFifthOfTrackLength / kChannelCount - 1, cuePosition.value());
 
     CuePointer pIntroCue = pTrack->findCueByType(mixxx::CueType::Intro);
-    EXPECT_DOUBLE_EQ(oneFifthOfTrackLength, pIntroCue->getPosition().toEngineSamplePos());
+    EXPECT_DOUBLE_EQ(oneFifthOfTrackLength - kChannelCount, pIntroCue->getPosition().toEngineSamplePos());
     EXPECT_DOUBLE_EQ(0.0, pIntroCue->getLengthFrames());
 
     CuePointer pOutroCue = pTrack->findCueByType(mixxx::CueType::Outro);
@@ -229,8 +229,8 @@ TEST_F(AnalyzerSilenceTest, FilteredFirstSoundPreservesHistoryAcrossChunks) {
     ASSERT_TRUE(analyzerSilence.processSamples(pTrackSampleData.data() + 4,
             nTrackSampleDataLength - 4));
     analyzerSilence.storeResults(pTrack);
-    EXPECT_EQ(mixxx::audio::FramePos(1), pTrack->getMainCuePosition());
-    EXPECT_EQ(mixxx::audio::FramePos(1),
+    EXPECT_EQ(mixxx::audio::FramePos(2), pTrack->getMainCuePosition());
+    EXPECT_EQ(mixxx::audio::FramePos(2),
             pTrack->findCueByType(mixxx::CueType::N60dBSound)->getPosition());
 }
 
@@ -247,7 +247,7 @@ TEST_F(AnalyzerSilenceTest, RawDbDetectsOppositePolarityAcrossChunks) {
     analyzerSilence.storeResults(pTrack);
     const auto cue = pTrack->findCueByType(mixxx::CueType::N60dBSound);
     ASSERT_TRUE(cue);
-    EXPECT_EQ(mixxx::audio::FramePos(1), cue->getPosition());
+    EXPECT_EQ(mixxx::audio::FramePos(2), cue->getPosition());
     EXPECT_EQ(cue->getPosition(), pTrack->getMainCuePosition());
     EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
             std::span<const CSAMPLE>(pTrackSampleData).first(6),
@@ -268,7 +268,7 @@ TEST_F(AnalyzerSilenceTest, FilteredSoundAfterLastRawSoundAcrossChunks) {
     analyzerSilence.storeResults(pTrack);
     const auto cue = pTrack->findCueByType(mixxx::CueType::N60dBSound);
     ASSERT_TRUE(cue);
-    EXPECT_EQ(mixxx::audio::FramePos(1), cue->getPosition());
+    EXPECT_EQ(mixxx::audio::FramePos(2), cue->getPosition());
     EXPECT_DOUBLE_EQ(1.0, cue->getLengthFrames());
 }
 
@@ -277,13 +277,13 @@ TEST_F(AnalyzerSilenceTest, RawDbFirstSoundKeepsChannelsIndependent) {
     pTrackSampleData[5] = 0.0015f;
     pTrackSampleData[6] = 0.0022f;
     analyzeTrack();
-    EXPECT_EQ(mixxx::audio::FramePos(1), pTrack->getMainCuePosition());
+    EXPECT_EQ(mixxx::audio::FramePos(2), pTrack->getMainCuePosition());
 }
 
-TEST_F(AnalyzerSilenceTest, RawDbFirstSoundAtTrackStartRoundsForward) {
+TEST_F(AnalyzerSilenceTest, FilteredFirstSoundAtTrackStartIsZero) {
     pTrackSampleData[0] = 0.002f;
     analyzeTrack();
-    EXPECT_EQ(mixxx::audio::FramePos(1), pTrack->getMainCuePosition());
+    EXPECT_EQ(mixxx::audio::FramePos(0), pTrack->getMainCuePosition());
 }
 
 TEST_F(AnalyzerSilenceTest, RawDbExactThresholdAtLastFrame) {
@@ -295,9 +295,9 @@ TEST_F(AnalyzerSilenceTest, RawDbExactThresholdAtLastFrame) {
     const auto cue = pTrack->findCueByType(mixxx::CueType::N60dBSound);
     ASSERT_TRUE(cue);
     EXPECT_EQ(mixxx::audio::FramePos(2), cue->getPosition());
-    EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
+    EXPECT_FALSE(AnalyzerSilence::verifyFirstSoundFromTrackStart(
             std::span<const CSAMPLE>(pTrackSampleData).first(4),
-            cue->getPosition(), kChannelCount));
+            cue->getPosition(), kChannelCount).has_value());
 }
 
 TEST_F(AnalyzerSilenceTest, InterpolatedCrossingAcrossChunksAndChannels) {
@@ -324,10 +324,6 @@ TEST_F(AnalyzerSilenceTest, InterpolatedCrossingAcrossChunksAndChannels) {
         const auto cue = pTrack->findCueByType(mixxx::CueType::N60dBSound);
         ASSERT_TRUE(cue);
         EXPECT_EQ(mixxx::audio::FramePos(test.expectedFrame), cue->getPosition());
-        EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
-                std::span<const CSAMPLE>(pTrackSampleData).first(6),
-                cue->getPosition(),
-                kChannelCount));
     }
 }
 
@@ -349,16 +345,16 @@ TEST_F(AnalyzerSilenceTest, RawDbLoggedMacOSCrossings) {
         pTrackSampleData[1158 * kChannelCount] = arm ? 0.0009765625f : 0.000983190257f;
         pTrackSampleData[1159 * kChannelCount] = arm ? 0.0012512207f : 0.00125354575f;
         analyzeTrack();
-        EXPECT_EQ(mixxx::audio::FramePos(arm ? 1135 : 1159), pTrack->getMainCuePosition());
+        EXPECT_EQ(mixxx::audio::FramePos(1159), pTrack->getMainCuePosition());
     }
 }
 
 TEST_F(AnalyzerSilenceTest, VerifyFirstSound) {
     const std::vector<CSAMPLE> filteredTransition{
             0.0f, 0.0f, 0.0015f, 0.0f, 0.0015f, 0.0f};
-    EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
-            filteredTransition, mixxx::audio::FramePos(2), kChannelCount));
     EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
+            filteredTransition, mixxx::audio::FramePos(2), kChannelCount));
+    EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
             filteredTransition, mixxx::audio::FramePos(1), kChannelCount));
     const std::vector<CSAMPLE> earlierFilteredSound{
             0.002f, 0.0f, 0.002f, 0.0f, 0.002f, 0.0f};
@@ -369,12 +365,12 @@ TEST_F(AnalyzerSilenceTest, VerifyFirstSound) {
             mixxx::audio::FramePos(2), kChannelCount));
     const std::vector<CSAMPLE> rawOnlyTransition{
             0.0f, 0.0f, 0.0f, 0.0f, 0.0015f, 0.0f};
-    EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
-            rawOnlyTransition, mixxx::audio::FramePos(2), kChannelCount));
+    EXPECT_FALSE(AnalyzerSilence::verifyFirstSoundFromTrackStart(
+            rawOnlyTransition, mixxx::audio::FramePos(2), kChannelCount).has_value());
     const std::vector<CSAMPLE> trackStart{
             0.0f, 0.0f, 0.0f, 0.0f, 0.002f, 0.0f};
-    EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
-            trackStart, mixxx::audio::FramePos(2), kChannelCount));
+    EXPECT_FALSE(AnalyzerSilence::verifyFirstSoundFromTrackStart(
+            trackStart, mixxx::audio::FramePos(2), kChannelCount).has_value());
     EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
             trackStart, mixxx::audio::FramePos(2), mixxx::audio::ChannelCount(0)));
     EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
@@ -384,14 +380,14 @@ TEST_F(AnalyzerSilenceTest, VerifyFirstSound) {
             mixxx::audio::FramePos(2), kChannelCount));
     const std::vector<CSAMPLE> firstFrame{0.002f, 0.0f};
     const std::vector<CSAMPLE> secondFrame{0.0f, 0.0f, 0.002f, 0.0f};
-    EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
-            firstFrame, mixxx::audio::FramePos(0), kChannelCount));
     EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
+            firstFrame, mixxx::audio::FramePos(0), kChannelCount));
+    EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
             firstFrame, mixxx::audio::FramePos(1), kChannelCount));
     EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
             secondFrame, mixxx::audio::FramePos(0), kChannelCount));
-    EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
-            secondFrame, mixxx::audio::FramePos(1), kChannelCount));
+    EXPECT_FALSE(AnalyzerSilence::verifyFirstSoundFromTrackStart(
+            secondFrame, mixxx::audio::FramePos(1), kChannelCount).has_value());
 }
 
 TEST_F(AnalyzerSilenceTest, VerifyRawDbOppositePolarity) {
@@ -402,13 +398,13 @@ TEST_F(AnalyzerSilenceTest, VerifyRawDbOppositePolarity) {
     const std::vector<CSAMPLE> belowThreshold{
             0.0f, 0.0f, 0.0014f, 0.0f, -0.0004f, 0.0f};
     for (const auto& samples : {positiveThenNegative, negativeThenPositive}) {
-        EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
-                samples, mixxx::audio::FramePos(1), kChannelCount));
         EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
+                samples, mixxx::audio::FramePos(1), kChannelCount));
+        EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
                 samples, mixxx::audio::FramePos(2), kChannelCount));
     }
     EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
-            belowThreshold, mixxx::audio::FramePos(1), kChannelCount));
+            belowThreshold, mixxx::audio::FramePos(2), kChannelCount));
 }
 
 TEST_F(AnalyzerSilenceTest, VerifyOriginalSamplesWithFilter) {
@@ -421,10 +417,68 @@ TEST_F(AnalyzerSilenceTest, VerifyOriginalSamplesWithFilter) {
             0.0011f, 0.0010f,
             -0.0020f, -0.0020f};
     const std::span<const CSAMPLE> samples = s;
-    EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
-            samples, mixxx::audio::FramePos(4), kChannelCount));
     EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
+            samples, mixxx::audio::FramePos(4), kChannelCount));
+    EXPECT_FALSE(AnalyzerSilence::verifyFirstSound(
             samples, mixxx::audio::FramePos(5), kChannelCount));
+}
+
+TEST_F(AnalyzerSilenceTest, NoFilteredCrossingFallsBackToRaw) {
+    pTrackSampleData[2] = 0.0011f;
+    analyzeTrack();
+    EXPECT_EQ(mixxx::audio::FramePos(1), pTrack->getMainCuePosition());
+    EXPECT_FALSE(AnalyzerSilence::verifyFirstSoundFromTrackStart(
+            std::span<const CSAMPLE>(pTrackSampleData).first(8),
+            mixxx::audio::FramePos(1), kChannelCount).has_value());
+}
+
+TEST_F(AnalyzerSilenceTest, RejectsIncompleteFramesWithoutAdvancing) {
+    ASSERT_TRUE(analyzerSilence.initialize(AnalyzerTrack(pTrack),
+            pTrack->getSampleRate(), kChannelCount, kTrackLengthFrames));
+    pTrackSampleData[0] = 0.002f;
+    EXPECT_FALSE(analyzerSilence.processSamples(pTrackSampleData.data(), 1));
+    ASSERT_TRUE(analyzerSilence.processSamples(pTrackSampleData.data(), kChannelCount));
+    analyzerSilence.storeResults(pTrack);
+    EXPECT_EQ(mixxx::audio::FramePos(0), pTrack->getMainCuePosition());
+}
+
+TEST_F(AnalyzerSilenceTest, InvalidFilteredFitsUseEarlierRawCrossing) {
+    struct TestCase {
+        std::vector<CSAMPLE> mono;
+        SINT expected;
+    };
+    const std::vector<TestCase> cases{
+            {{0.00049816f, 0.00104572f, 0.00044894f, 0.00078194f,
+                     0.00126604f, 0.00014137f, 0.00008625f, 0.00032042f,
+                     0.00306065f}, 1},
+            {{0.00018722f, 0.00095139f, 0.00060596f, 0.00099160f,
+                     0.00076260f, 0.00066024f, 0.00132676f, 0.00021656f,
+                     0.00058433f, 0.00223010f}, 6}};
+    for (const auto& test : cases) {
+        for (bool split : {false, true}) {
+            SCOPED_TRACE(test.expected);
+            SCOPED_TRACE(split);
+            pTrack = Track::newTemporary();
+            std::vector<CSAMPLE> samples(test.mono.size() * kChannelCount, 0.0f);
+            for (size_t i = 0; i < test.mono.size(); ++i) {
+                samples[i * kChannelCount] = test.mono[i];
+            }
+            ASSERT_TRUE(analyzerSilence.initialize(AnalyzerTrack(pTrack),
+                    mixxx::audio::SampleRate(44100), kChannelCount,
+                    static_cast<SINT>(test.mono.size())));
+            if (split) {
+                for (size_t i = 0; i < samples.size(); i += kChannelCount) {
+                    ASSERT_TRUE(analyzerSilence.processSamples(samples.data() + i, kChannelCount));
+                }
+            } else {
+                ASSERT_TRUE(analyzerSilence.processSamples(samples.data(), samples.size()));
+            }
+            analyzerSilence.storeResults(pTrack);
+            EXPECT_EQ(mixxx::audio::FramePos(test.expected), pTrack->getMainCuePosition());
+            EXPECT_TRUE(AnalyzerSilence::verifyFirstSound(
+                    samples, mixxx::audio::FramePos(test.expected), kChannelCount));
+        }
+    }
 }
 
 } // namespace

@@ -13,8 +13,8 @@ namespace {
 // verify that the track samples have not changed since the last analysis
 constexpr CSAMPLE kSilenceThreshold = 0.001f; // -60 dB
 constexpr CSAMPLE kFirstSoundThresholdDb = -60.0f;
-constexpr CSAMPLE kFirstSoundFloorDb = -120.0f;
 constexpr double kFirstSoundCompensationFrames = -0.5;
+constexpr double kFilteredCompensationFrames = 0.25;
 // TODO: Change the above line to:
 //constexpr CSAMPLE kSilenceThreshold = db2ratio(-60.0f);
 
@@ -50,6 +50,93 @@ Iterator first_sound(Iterator begin, Iterator end) {
 
 } // anonymous namespace
 
+AnalyzerSilence::FirstSoundDetector::FirstSoundDetector(
+        mixxx::audio::ChannelCount channelCount)
+        : m_channelCount(channelCount),
+          m_channels(channelCount) {
+}
+
+void AnalyzerSilence::FirstSoundDetector::process(std::span<const CSAMPLE> samples) {
+    for (size_t sampleIdx = 0; sampleIdx < samples.size() && !resolved();
+            sampleIdx += m_channelCount, ++m_framesProcessed) {
+        bool filteredFound = false;
+        bool invalidFit = false;
+        double earliestCrossing = 0.0;
+        bool validCrossing = false;
+        SINT rawCue = -1;
+        for (SINT channel = 0; channel < m_channelCount; ++channel) {
+            auto& state = m_channels[channel];
+            const CSAMPLE magnitude = std::abs(samples[sampleIdx + channel]);
+            const CSAMPLE rawDb = sampleDecibels(magnitude);
+            if (m_rawCue < 0 && rawDb >= kFirstSoundThresholdDb) {
+                const SINT cue = compensatedCrossingFrame(
+                        m_framesProcessed, state.previousDecibels, rawDb);
+                rawCue = rawCue < 0 ? cue : std::min(rawCue, cue);
+            }
+            state.previousDecibels = rawDb;
+            if (m_framesProcessed == 0) {
+                state.previousMagnitude = magnitude;
+            }
+            const CSAMPLE filtered = (1.0f / 3.0f) * magnitude +
+                    (2.0f / 3.0f) * state.previousMagnitude;
+            state.previousMagnitude = magnitude;
+            const CSAMPLE db = sampleDecibels(filtered);
+            if (m_framesProcessed == 0) {
+                state.history.fill(db);
+            } else {
+                std::move(state.history.begin() + 1, state.history.end(), state.history.begin());
+                state.history.back() = db;
+            }
+            if (db < kFirstSoundThresholdDb) {
+                continue;
+            }
+            filteredFound = true;
+            if (m_framesProcessed == 0) {
+                earliestCrossing = 0.0;
+                validCrossing = true;
+                continue;
+            }
+            double mean = 0.0;
+            for (const double point : state.history) {
+                mean += point;
+            }
+            mean /= 4.0;
+            double numerator = 0.0;
+            for (size_t i = 0; i < state.history.size(); ++i) {
+                numerator += (static_cast<double>(i) - 1.5) * (state.history[i] - mean);
+            }
+            const double slope = numerator / 5.0;
+            if (slope <= 0.0) {
+                invalidFit = true;
+                continue;
+            }
+            const double crossing = m_framesProcessed - 1.5 +
+                    (kFirstSoundThresholdDb - mean) / slope;
+            if (crossing < m_framesProcessed - 1.0 || crossing > m_framesProcessed) {
+                invalidFit = true;
+                continue;
+            }
+            if (!validCrossing || crossing < earliestCrossing) {
+                earliestCrossing = crossing;
+            }
+            validCrossing = true;
+        }
+        if (m_rawCue < 0 && rawCue >= 0) {
+            m_rawCue = rawCue;
+        }
+        if (filteredFound) {
+            m_filteredCue = invalidFit ? m_rawCue :
+                    m_framesProcessed == 0 ? 0 :
+                    static_cast<SINT>(std::max(0.0,
+                            std::round(earliestCrossing - kFilteredCompensationFrames)));
+        }
+    }
+}
+
+SINT AnalyzerSilence::FirstSoundDetector::result() const {
+    return resolved() ? m_filteredCue : m_rawCue;
+}
+
 AnalyzerSilence::AnalyzerSilence(UserSettingsPointer pConfig)
         : m_pConfig(pConfig),
           m_framesProcessed(0),
@@ -72,7 +159,7 @@ bool AnalyzerSilence::initialize(const AnalyzerTrack& track,
     m_signalStart = -1;
     m_signalEnd = -1;
     m_channelCount = channelCount;
-    m_previousDecibels.assign(channelCount, kFirstSoundFloorDb);
+    m_firstSoundDetector.emplace(channelCount);
 
     return true;
 }
@@ -94,6 +181,14 @@ bool AnalyzerSilence::verifyFirstSound(
         std::span<const CSAMPLE> samples,
         mixxx::audio::FramePos firstSoundFrame,
         mixxx::audio::ChannelCount channelCount) {
+    return verifyFirstSoundFromTrackStart(samples, firstSoundFrame, channelCount).value_or(false);
+}
+
+// static
+std::optional<bool> AnalyzerSilence::verifyFirstSoundFromTrackStart(
+        std::span<const CSAMPLE> samples,
+        mixxx::audio::FramePos firstSoundFrame,
+        mixxx::audio::ChannelCount channelCount) {
     if (channelCount <= 0 || samples.size() % channelCount != 0 ||
             !firstSoundFrame.isValid()) {
         return false;
@@ -103,49 +198,22 @@ bool AnalyzerSilence::verifyFirstSound(
     if (targetFrame < 0 || targetFrame > static_cast<double>(frameCount) || frameCount == 0) {
         return false;
     }
-    const auto target = static_cast<size_t>(targetFrame);
-    const auto lastFrame = std::min(target, frameCount - 1);
-    for (size_t frameIdx = 0; frameIdx <= lastFrame; ++frameIdx) {
-        SINT earliestCue = static_cast<SINT>(frameCount + 1);
-        bool found = false;
-        for (SINT chIdx = 0; chIdx < channelCount; ++chIdx) {
-            const CSAMPLE current = sampleDecibels(samples[frameIdx * channelCount + chIdx]);
-            if (current >= kFirstSoundThresholdDb) {
-                const CSAMPLE previous = frameIdx == 0 ? kFirstSoundFloorDb :
-                        sampleDecibels(samples[(frameIdx - 1) * channelCount + chIdx]);
-                earliestCue = std::min(earliestCue,
-                        compensatedCrossingFrame(static_cast<SINT>(frameIdx), previous, current));
-                found = true;
-            }
-        }
-        if (found) {
-            return earliestCue == static_cast<SINT>(target);
-        }
+    FirstSoundDetector detector(channelCount);
+    detector.process(samples);
+    if (!detector.resolved()) {
+        return std::nullopt;
     }
-    return false;
+    return detector.result() == static_cast<SINT>(targetFrame);
 }
 
 bool AnalyzerSilence::processSamples(const CSAMPLE* pIn, SINT count) {
+    if (m_channelCount <= 0 || count < 0 || count % m_channelCount != 0) {
+        return false;
+    }
     SINT numFrames = count / m_channelCount;
 
     std::span<const CSAMPLE> samples = mixxx::spanutil::spanFromPtrLen(pIn, count);
-    if (m_signalStart < 0) {
-        for (SINT frame = 0; frame < numFrames; ++frame) {
-            for (SINT channel = 0; channel < m_channelCount; ++channel) {
-                const CSAMPLE sample = pIn[frame * m_channelCount + channel];
-                const CSAMPLE current = sampleDecibels(sample);
-                if (current >= kFirstSoundThresholdDb) {
-                    const SINT crossing = compensatedCrossingFrame(
-                            m_framesProcessed + frame, m_previousDecibels[channel], current);
-                    m_signalStart = m_signalStart < 0 ? crossing : std::min(m_signalStart, crossing);
-                }
-                m_previousDecibels[channel] = current;
-            }
-            if (m_signalStart >= 0) {
-                break;
-            }
-        }
-    }
+    m_firstSoundDetector->process(samples);
     const SINT lastSoundSample = findLastSoundInChunk(samples);
     if (lastSoundSample >= 0) {
         m_signalEnd = m_framesProcessed + lastSoundSample / m_channelCount + 1;
@@ -159,6 +227,7 @@ void AnalyzerSilence::cleanup() {
 }
 
 void AnalyzerSilence::storeResults(TrackPointer pTrack) {
+    m_signalStart = m_firstSoundDetector->result();
     if (m_signalStart < 0) {
         m_signalStart = 0;
     }

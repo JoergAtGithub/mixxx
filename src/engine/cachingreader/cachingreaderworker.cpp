@@ -18,8 +18,6 @@ namespace {
 
 mixxx::Logger kLogger("CachingReaderWorker");
 
-constexpr SINT kNumSoundFramesBeforeCue = 2;
-
 } // anonymous namespace
 
 CachingReaderWorker::CachingReaderWorker(
@@ -183,6 +181,7 @@ void CachingReaderWorker::closeAudioSource() {
 }
 
 void CachingReaderWorker::unloadTrack() {
+    m_firstSoundFrameToVerify = mixxx::audio::FramePos();
     closeAudioSource();
 
     const auto update = ReaderStatusUpdate::trackUnloaded();
@@ -199,6 +198,7 @@ void CachingReaderWorker::loadTrack(const TrackPointer& pTrack) {
     // after the engine has been stopped.
     emit trackLoading();
 
+    m_firstSoundFrameToVerify = mixxx::audio::FramePos();
     closeAudioSource();
 
     if (!pTrack->getFileInfo().checkFileExists()) {
@@ -324,10 +324,14 @@ void CachingReaderWorker::verifyFirstSound(const CachingReaderChunk* pChunk,
     const int firstSoundIndex = CachingReaderChunk::indexForFrame(
             std::min<SINT>(cueFrame, m_pAudioSource->frameLength() - 1));
     if (pChunk->getIndex() == firstSoundIndex) {
+        if (firstSoundIndex != 0 || m_pAudioSource->frameIndexMin() != 0 ||
+                channelCount % mixxx::audio::ChannelCount::stereo() != 0) {
+            qDebug() << "skipping inconclusive verifyFirstSound()";
+            m_firstSoundFrameToVerify = mixxx::audio::FramePos();
+            return;
+        }
         mixxx::IndexRange probeFrameIndexRange =
-                mixxx::IndexRange::between(
-                        std::max<SINT>(0, cueFrame - kNumSoundFramesBeforeCue),
-                        std::min<SINT>(m_pAudioSource->frameLength(), cueFrame + 1));
+                pChunk->frameIndexRange(m_pAudioSource);
         auto sampleBuffer = mixxx::SampleBuffer(probeFrameIndexRange.length() * channelCount);
         mixxx::IndexRange bufferedFrameIndexRange =
                 pChunk->readBufferedSampleFrames(
@@ -338,9 +342,11 @@ void CachingReaderWorker::verifyFirstSound(const CachingReaderChunk* pChunk,
             m_firstSoundFrameToVerify = mixxx::audio::FramePos();
             return;
         }
-        if (AnalyzerSilence::verifyFirstSound(sampleBuffer.span(),
-                    mixxx::audio::FramePos(cueFrame - probeFrameIndexRange.start()),
-                    channelCount)) {
+        const auto verified = AnalyzerSilence::verifyFirstSoundFromTrackStart(
+                sampleBuffer.span(), m_firstSoundFrameToVerify, channelCount);
+        if (!verified.has_value()) {
+            qDebug() << "skipping inconclusive verifyFirstSound()";
+        } else if (*verified) {
             qDebug() << "First sound found at the previously stored position";
         } else {
             // This can happen in case of track edits or replacements, changed

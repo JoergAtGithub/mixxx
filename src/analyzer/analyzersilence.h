@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <optional>
 #include <vector>
 
 #include "analyzer/analyzer.h"
@@ -44,18 +46,43 @@ class AnalyzerSilence : public Analyzer {
     /// or samples.size() if no sample is found
     static SINT findLastSoundInChunk(std::span<const CSAMPLE> samples);
 
-    /// Returns true if the first sound if found at the given frame and logs a
-    /// warning message if not. This can be uses to detect changes since the
-    /// last analysis run and is an indicator for file edits or decoder
-    /// changes/issues
+    /// Returns true if the first sound is found at the given frame using
+    /// samples beginning at the track start. An inconclusive result is false.
     static bool verifyFirstSound(std::span<const CSAMPLE> samples,
             mixxx::audio::FramePos firstSoundFrame,
             mixxx::audio::ChannelCount channelCount);
 
+    /// Returns no value when the filtered crossing is not present in the probe.
+    static std::optional<bool> verifyFirstSoundFromTrackStart(
+            std::span<const CSAMPLE> samples,
+            mixxx::audio::FramePos firstSoundFrame,
+            mixxx::audio::ChannelCount channelCount);
+
   private:
+    struct FirstSoundChannel {
+        CSAMPLE previousMagnitude = 0;
+        CSAMPLE previousDecibels = -120.0f;
+        std::array<CSAMPLE, 4> history{};
+    };
+
+    class FirstSoundDetector {
+      public:
+        explicit FirstSoundDetector(mixxx::audio::ChannelCount channelCount);
+        void process(std::span<const CSAMPLE> samples);
+        SINT result() const;
+        bool resolved() const { return m_filteredCue >= 0; }
+
+      private:
+        mixxx::audio::ChannelCount m_channelCount;
+        std::vector<FirstSoundChannel> m_channels;
+        SINT m_framesProcessed = 0;
+        SINT m_rawCue = -1;
+        SINT m_filteredCue = -1;
+    };
+
     UserSettingsPointer m_pConfig;
     mixxx::audio::ChannelCount m_channelCount;
-    std::vector<CSAMPLE> m_previousDecibels;
+    std::optional<FirstSoundDetector> m_firstSoundDetector;
     SINT m_framesProcessed;
     SINT m_signalStart;
     SINT m_signalEnd;
